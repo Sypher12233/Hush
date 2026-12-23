@@ -253,6 +253,23 @@ static NSString *MonitorSpeaker(void) {
 - (void)keyDown:(NSEvent *)e { if (e.keyCode == 53 && self.onSkip) self.onSkip(); }
 @end
 
+// Sixteen steps like the macOS slider, one per key press, with part-filled steps for fine adjustment
+@interface HushMeter : NSView
+@property (nonatomic) double value;   // 0 to 100
+@end
+@implementation HushMeter
+- (void)setValue:(double)v { _value = v; [self setNeedsDisplay:YES]; }
+- (void)drawRect:(NSRect)dirty {
+    NSRect b = self.bounds; double gap = 1, w = (b.size.width - 15 * gap) / 16;
+    [[NSBezierPath bezierPathWithRoundedRect:b xRadius:b.size.height / 2 yRadius:b.size.height / 2] addClip];
+    for (int i = 0; i < 16; i++) {
+        double x = i * (w + gap), full = MAX(0, MIN(1, self.value / 100 * 16 - i));
+        [[NSColor colorWithSRGBRed:0.90 green:0.82 blue:0.76 alpha:0.24] set]; NSRectFillUsingOperation(NSMakeRect(x, 0, w, b.size.height), NSCompositingOperationSourceOver);
+        if (full > 0.01) { [[NSColor colorWithSRGBRed:0.875 green:0.635 blue:0.467 alpha:1] set]; NSRectFill(NSMakeRect(x, 0, w * full, b.size.height)); }
+    }
+}
+@end
+
 static NSString *JSONText(id o) {
     NSData *d = [NSJSONSerialization dataWithJSONObject:o options:0 error:nil];
     return d ? [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] : @"{}";
@@ -298,7 +315,7 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
     BOOL matchAll; CGDirectDisplayID focusScreen; NSTimeInterval clickedAt; NSTimer *followTimer;   // brightness: all alike, or the screen in use
     BOOL wantKeys, wantDock, wantGuard; CFMachPortRef tap; CFRunLoopSourceRef tapSource; pid_t guardPid; dispatch_source_t termSource; id activity;
     int iconMissing; NSTimeInterval iconRebuilt; id scrollMonitor;
-    HushPanel *hud; NSTextField *hudText; NSView *hudBar;
+    HushPanel *hud; HushMeter *hudMeter; NSImageView *hudIcon;
 }
 
 - (void)applicationDidFinishLaunching:(NSNotification *)n {
@@ -775,6 +792,7 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
         }
         CGDirectDisplayID d = [self targetScreen];
         for (HushScreen *h in screens) if (h.did == d) {
+            if ([h.kind isEqualToString:@"apple"]) { [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(learnHudPlace) object:nil]; [self performSelector:@selector(learnHudPlace) withObject:nil afterDelay:0.4]; }
             if (!h.val[@"bright"] || [h.kind isEqualToString:@"apple"]) return NO;   // macOS already does this one well
             [self step:h ctl:@"bright" to:[h.val[@"bright"] doubleValue] + (k == 2 ? by : -by) label:@"Brightness"]; return YES;
         }
@@ -791,25 +809,60 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
     [self step:h ctl:@"volume" to:v label:@"Volume"]; return YES;
 }
 - (void)step:(HushScreen *)h ctl:(NSString *)c to:(double)v label:(NSString *)t {
-    v = MAX(0, MIN(100, v)); [self setScreen:h.key ctl:c to:v]; [self sendScreens]; [self hud:t value:v on:h.did];
+    v = MAX(0, MIN(100, v)); [self setScreen:h.key ctl:c to:v]; [self sendScreens]; [self hud:c value:v on:h.did];
 }
-- (void)hud:(NSString *)t value:(double)v on:(CGDirectDisplayID)d {
-    NSScreen *s = [NSScreen mainScreen]; for (NSScreen *x in [NSScreen screens]) if (ScreenID(x) == d) s = x;
-    if (!hud) {
-        hud = [[HushPanel alloc] initWithContentRect:NSMakeRect(0, 0, 240, 62) styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel backing:NSBackingStoreBuffered defer:NO];
-        hud.releasedWhenClosed = NO; hud.opaque = NO; hud.backgroundColor = [NSColor clearColor]; hud.hidesOnDeactivate = NO; hud.ignoresMouseEvents = YES; hud.level = NSStatusWindowLevel + 3;
-        hud.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary | NSWindowCollectionBehaviorStationary;
-        NSView *r = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 240, 62)]; r.wantsLayer = YES; r.layer.cornerRadius = 16; r.layer.backgroundColor = [[NSColor colorWithSRGBRed:0.153 green:0.137 blue:0.169 alpha:0.96] CGColor];
-        hudText = [self label:@"" size:13 color:[NSColor colorWithSRGBRed:0.86 green:0.81 blue:0.76 alpha:1] in:r y:32];
-        NSView *back = [[NSView alloc] initWithFrame:NSMakeRect(20, 18, 200, 6)]; back.wantsLayer = YES; back.layer.cornerRadius = 3; back.layer.masksToBounds = YES; back.layer.backgroundColor = [[NSColor colorWithSRGBRed:0.29 green:0.263 blue:0.31 alpha:1] CGColor]; [r addSubview:back];
-        hudBar = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 0, 6)]; hudBar.wantsLayer = YES; hudBar.layer.backgroundColor = [[NSColor colorWithSRGBRed:0.875 green:0.635 blue:0.467 alpha:1] CGColor]; [back addSubview:hudBar];
-        hud.contentView = r;
+// Same size, place and layout as the macOS slider, in Hush colours so you can tell who is in control
+- (void)buildHud {
+    const double W = 308, H = 66; NSRect all = NSMakeRect(0, 0, W, H);
+    hud = [[HushPanel alloc] initWithContentRect:all styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel backing:NSBackingStoreBuffered defer:NO];
+    hud.releasedWhenClosed = NO; hud.opaque = NO; hud.backgroundColor = [NSColor clearColor]; hud.hidesOnDeactivate = NO; hud.ignoresMouseEvents = YES; hud.level = NSStatusWindowLevel + 3;
+    hud.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary | NSWindowCollectionBehaviorStationary;
+    NSView *body = [[NSView alloc] initWithFrame:all];
+    hudIcon = [[NSImageView alloc] initWithFrame:NSMakeRect(18, 15, 36, 36)]; hudIcon.contentTintColor = [NSColor colorWithSRGBRed:0.90 green:0.82 blue:0.76 alpha:1]; [body addSubview:hudIcon];
+    hudMeter = [[HushMeter alloc] initWithFrame:NSMakeRect(62, 31, 214, 4)]; [body addSubview:hudMeter];
+    NSColor *plum = [NSColor colorWithSRGBRed:0.153 green:0.137 blue:0.169 alpha:1]; NSView *back = nil;
+    Class glass = NSClassFromString(@"NSGlassEffectView");   // macOS 26 and later
+    if (glass && [glass instancesRespondToSelector:NSSelectorFromString(@"setCornerRadius:")] && [glass instancesRespondToSelector:NSSelectorFromString(@"setTintColor:")] && [glass instancesRespondToSelector:NSSelectorFromString(@"setContentView:")]) {
+        @try {
+            back = [(NSView *)[glass alloc] initWithFrame:all]; [back setValue:@(H / 2) forKey:@"cornerRadius"];
+            [back setValue:[plum colorWithAlphaComponent:0.72] forKey:@"tintColor"]; [back setValue:body forKey:@"contentView"];
+        } @catch (NSException *e) { back = nil; [body removeFromSuperview]; }
     }
-    hudText.stringValue = [NSString stringWithFormat:@"%@ %d%%", t, (int)lround(v)]; hudBar.frame = NSMakeRect(0, 0, 200 * v / 100, 6);
-    [hud setFrameOrigin:NSMakePoint(NSMidX(s.frame) - 120, NSMinY(s.visibleFrame) + 60)]; [hud orderFrontRegardless];
-    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(hideHud) object:nil]; [self performSelector:@selector(hideHud) withObject:nil afterDelay:1.3];
+    if (!back) { body.wantsLayer = YES; body.layer.cornerRadius = H / 2; body.layer.backgroundColor = [[plum colorWithAlphaComponent:0.96] CGColor]; back = body; }
+    back.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+    hud.contentView = back;
 }
-- (void)hideHud { [hud orderOut:nil]; }
+- (void)hud:(NSString *)c value:(double)v on:(CGDirectDisplayID)d {
+    NSScreen *s = [NSScreen mainScreen]; for (NSScreen *x in [NSScreen screens]) if (ScreenID(x) == d) s = x;
+    if (!hud) [self buildHud];
+    BOOL vol = [c isEqualToString:@"volume"];
+    NSString *sym = !vol ? @"sun.max" : v < 0.5 ? @"speaker.slash" : v < 34 ? @"speaker.wave.1" : v < 67 ? @"speaker.wave.2" : @"speaker.wave.3";
+    NSImage *i = [NSImage imageWithSystemSymbolName:sym accessibilityDescription:vol ? @"Volume" : @"Brightness"];
+    hudIcon.image = [i imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:22 weight:NSFontWeightMedium]]; hudMeter.value = v;
+    NSNumber *in = [[NSUserDefaults standardUserDefaults] objectForKey:@"hudFromRight"];   // learned from the macOS slider, see below
+    double mid = NSMaxX(s.frame) - (in ? in.doubleValue : 10 + 154); mid = MAX(NSMinX(s.frame) + 164, MIN(NSMaxX(s.frame) - 164, mid));
+    [hud setFrameOrigin:NSMakePoint(round(mid - 154), NSMaxY(s.visibleFrame) - 10 - 66)];
+    [NSAnimationContext runAnimationGroup:^(NSAnimationContext *x) { x.duration = 0; self->hud.animator.alphaValue = 1; } completionHandler:nil];
+    [hud orderFrontRegardless];
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(hideHud) object:nil]; [self performSelector:@selector(hideHud) withObject:nil afterDelay:1.4];
+}
+- (void)hideHud {
+    [NSAnimationContext runAnimationGroup:^(NSAnimationContext *x) { x.duration = 0.25; self->hud.animator.alphaValue = 0; } completionHandler:^{ if (self->hud.alphaValue < 0.05) [self->hud orderOut:nil]; }];
+}
+// macOS puts its slider under the menu bar icon it belongs to, which differs from Mac to Mac.
+// When macOS shows its own, note how far from the right edge it sits and use the same place next time.
+- (void)learnHudPlace {
+    double top = [[[NSScreen screens] firstObject] frame].size.height;
+    for (NSDictionary *w in CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, kCGNullWindowID))) {
+        CGRect r; if ([w[(__bridge NSString *)kCGWindowLayer] intValue] <= 0 || [w[(__bridge NSString *)kCGWindowAlpha] doubleValue] < 0.05) continue;
+        if (!CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)w[(__bridge NSString *)kCGWindowBounds], &r)) continue;
+        if (r.size.width < 280 || r.size.width > 420 || r.size.height < 56 || r.size.height > 150) continue;
+        NSString *app = [[NSRunningApplication runningApplicationWithProcessIdentifier:[w[(__bridge NSString *)kCGWindowOwnerPID] intValue]] bundleIdentifier];
+        if (![app isEqualToString:@"com.apple.controlcenter"] && ![app isEqualToString:@"com.apple.OSDUIHelper"]) continue;
+        NSPoint m = NSMakePoint(r.origin.x + r.size.width / 2, top - r.origin.y - r.size.height / 2);
+        for (NSScreen *s in [NSScreen screens]) if (NSPointInRect(m, s.frame) && NSMaxY(s.frame) - m.y < 140) { [[NSUserDefaults standardUserDefaults] setDouble:NSMaxX(s.frame) - m.x forKey:@"hudFromRight"]; return; }
+    }
+}
 
 // ---------------------------------------------------------------- staying available
 - (BOOL)iconHidden {   // no room in the menu bar, or parked behind the camera notch
