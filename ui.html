@@ -126,8 +126,13 @@ body.mini nav,body.mini main{display:none} body.mini #sky{height:104px} body.min
   <div class="btns" id="qRes"><button class="btn" data-c="quoteRestore">Bring back hidden quotes</button></div>
 </section>
 <section id="Mac" hidden>
+  <h2>Screens</h2><div id="screens"></div>
+  <div class="card"><div class="row"><label for="pKeys">Brightness keys follow the pointer<small id="keyNote"></small></label><input type="checkbox" class="sw" id="pKeys"></div></div>
+  <h2>This Mac</h2>
   <div class="card" id="mac"></div>
-  <h2>Displays</h2><div class="card" id="displays"></div>
+  <h2>Apply the filter to</h2><div class="card" id="displays"></div>
+  <h2>Always there</h2><div class="card"><div class="row"><label for="pDock">Show in the Dock<small>If the menu bar has no room, Hush appears in the Dock anyway</small></label><input type="checkbox" class="sw" id="pDock"></div>
+  <div class="row"><label for="pGuard">Reopen after a crash</label><input type="checkbox" class="sw" id="pGuard"></div></div>
   <h2>Pause</h2><div class="btns" style="margin-top:0"><button class="btn" data-c="pause" data-a='{"min":15}'>15 min</button><button class="btn" data-c="pause" data-a='{"min":60}'>1 hour</button><button class="btn" data-c="displaySettings">Display settings</button></div>
   <h2>Shortcuts</h2><div class="card"><div class="keys" id="keys"></div><p class="note" style="padding-bottom:8px">You can also scroll over the menu bar icon to dim.</p></div>
   <h2>Filter method</h2><div class="card"><div class="seg" id="method"></div><p class="note" style="padding:2px 0 8px">Use Overlay only if warmth or dimming has no effect with Precise. It is less exact and shows in screenshots.</p></div>
@@ -180,6 +185,19 @@ slider($('qsl'),'qev','Change every',1,24,function(v){return v===1?'1 hour':v+' 
 function sysSend(k){return function(v){sysAt=Date.now();send('system',{key:k,value:v})}}
 slider($('mac'),'brightness','Screen brightness',2,100,pct,sysSend('brightness'));
 function swRow(id,label,note){var d=document.createElement('div');d.className='row';d.innerHTML='<label for="y_'+id+'">'+label+(note?'<small>'+note+'</small>':'')+'</label><input type="checkbox" class="sw" id="y_'+id+'">';d.querySelector('input').onchange=function(){sysSend(id)(this.checked?1:0)};$('mac').appendChild(d);return d}
+var KIND={apple:'',ddc:'',soft:'This screen does not accept controls, so Hush dims its picture instead',wait:'Checking this screen'};
+function scr(key,ctl){return function(v){send('screen',{key:key,ctl:ctl,value:v})}}
+function drawScreens(l){
+  if(fresh('scr',l.map(function(s){return[s.key,s.name,s.kind,typeof s.bright,typeof s.contrast,typeof s.volume]}))){
+    held=null;$('screens').innerHTML='';
+    if(l.length>1){var a=document.createElement('div');a.className='card';$('screens').appendChild(a);slider(a,'x_all','All screens',0,100,pct,scr('*','bright'))}
+    l.forEach(function(s,i){var d=document.createElement('div');d.className='card';d.innerHTML='<div class="row"><span class="t"><b>'+esc(s.name)+'</b><small>'+KIND[s.kind]+'</small></span></div>';$('screens').appendChild(d);
+      [['bright','Brightness'],['contrast','Contrast'],['volume','Volume']].forEach(function(c){if(typeof s[c[0]]==='number')slider(d,'x_'+i+c[0],c[1],0,100,pct,scr(s.key,c[0]))})});
+    var b=document.createElement('div');b.className='btns';b.innerHTML='<button class="btn">Check screens again</button>';b.firstChild.onclick=function(){send('rescan')};$('screens').appendChild(b);
+  }
+  var n=0,sum=0;l.forEach(function(s,i){['bright','contrast','volume'].forEach(function(c){if(typeof s[c]==='number'&&SL['x_'+i+c])SL['x_'+i+c].set(Math.round(s[c]))});if(typeof s.bright==='number'){n++;sum+=s.bright}});
+  if(l.length>1&&n)SL.x_all.set(Math.round(sum/n));
+}
 var sysRows={nsOn:swRow('nsOn','Night Shift','Built into macOS. Adds to Warmth')};
 slider($('mac'),'nsStrength','Night Shift intensity',0,100,pct,sysSend('nsStrength'),'warm');
 sysRows.dark=swRow('dark','Dark mode');sysRows.trueTone=swRow('trueTone','True Tone','Matches the room light');
@@ -197,6 +215,7 @@ $('keys').innerHTML=[['Relief scene','R'],['Filter on or off','O'],['Dimmer, bri
 
 seg($('qSize'),{s:['Small'],m:['Medium'],l:['Large']},function(k){send('quote',{size:k})});
 /* simple bindings */
+[['pKeys','keys'],['pDock','dock'],['pGuard','guard']].forEach(function(x){$(x[0]).onchange=function(){var a={};a[x[1]]=this.checked;send('prefs',a)}});
 function sw(id,f){$(id).onchange=function(){f(this.checked)}}
 sw('qOn',function(v){send('quote',{on:v})});sw('qHold',function(v){send('quote',{hold:v})});sw('qTop',function(v){send('quote',{top:v})});
 $('qGoal').onchange=function(){send('quote',{goal:this.value})};$('qGoal').onkeydown=function(e){if(e.key==='Enter')this.blur()};$('qSess').onclick=function(){send('session')};
@@ -263,8 +282,10 @@ function ui(v){
   $('qPace').textContent=P?P.today+' h today, about '+P.week+' h a week'+(P.year-new Date().getFullYear()<=25?'. At this pace: '+P.year:''):'Start the timer when you work. It adds up here';
   $('qSess').textContent=Q.session?'Stop, '+Q.session+' min':'Start timer';$('qOn').checked=Q.on;$('qHold').checked=Q.hold;$('qTop').checked=Q.top;$('qNow').textContent='Now: '+(Q.a||Q.t);SL.qev.set(Q.every);segSet($('qSize'),Q.size);$('qRes').hidden=!Q.hidden;
   $('wake').checked=v.gentleWake;segSet($('method'),v.method);
+  drawScreens(v.screens);$('pKeys').checked=v.keys;$('pDock').checked=v.dock;$('pGuard').checked=v.guard;
+  $('keyNote').textContent=v.keys&&!v.sys.keysOk?'Waiting: allow Hush in System Settings, Privacy & Security, Accessibility':'Also the volume keys, for sound played through a monitor';
   var quiet=Date.now()-sysAt<1500;
-  ['brightness','nsStrength','keyLight'].forEach(function(k){SL[k].el.hidden=!(k in v.sys);if(k in v.sys&&!quiet)SL[k].set(v.sys[k])});
+  ['brightness','nsStrength','keyLight'].forEach(function(k){SL[k].el.hidden=!(k in v.sys)||(k==='brightness'&&v.screens.length>0);if(k in v.sys&&!quiet)SL[k].set(v.sys[k])});
   for(var k in sysRows){sysRows[k].hidden=!(k in v.sys);if(k in v.sys&&!quiet)$('y_'+k).checked=!!v.sys[k]}
   if(fresh('di',[v.displays,v.excluded]))$('displays').innerHTML=v.displays.map(function(d,i){return'<div class="row"><label for="d'+i+'">'+esc(d.name)+'</label><input type="checkbox" class="sw" id="d'+i+'" data-n="'+esc(d.name)+'"'+(v.excluded.indexOf(d.name)<0?' checked':'')+'></div>'}).join('');
 }

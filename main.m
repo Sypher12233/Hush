@@ -5,7 +5,14 @@
 #import <QuartzCore/QuartzCore.h>
 #import <ServiceManagement/ServiceManagement.h>
 #import <Carbon/Carbon.h>
+#import <IOKit/IOKitLib.h>
+#import <CoreAudio/CoreAudio.h>
 #include <dlfcn.h>
+#include <spawn.h>
+#include <signal.h>
+#include <sys/wait.h>
+#include "ddc.h"
+extern char **environ;
 
 // ---------------------------------------------------------------- system controls
 // Night Shift, True Tone, backlight and appearance have no public API. Every one of these is
@@ -24,6 +31,10 @@
 - (BOOL)setBrightness:(float)b forKeyboard:(unsigned long long)k;
 @end
 
+static CFTypeRef (*pAVCreate)(CFAllocatorRef, io_service_t);
+static IOReturn (*pAVEdid)(CFTypeRef, CFDataRef *);
+static IOReturn (*pAVRead)(CFTypeRef, uint32_t, uint32_t, void *, uint32_t);
+static IOReturn (*pAVWrite)(CFTypeRef, uint32_t, uint32_t, void *, uint32_t);
 static int (*pGetBright)(CGDirectDisplayID, float *);
 static int (*pSetBright)(CGDirectDisplayID, float);
 static bool (*pCanBright)(CGDirectDisplayID);
@@ -60,6 +71,11 @@ static void LoadSystemControls(void) {
         *(void **)&pGetGray = dlsym(ua, "UAGrayscaleIsEnabled");
         *(void **)&pSetGray = dlsym(ua, "UAGrayscaleSetEnabled");
     }
+    dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_LAZY);
+    *(void **)&pAVCreate = dlsym(RTLD_DEFAULT, "IOAVServiceCreateWithService");
+    *(void **)&pAVEdid = dlsym(RTLD_DEFAULT, "IOAVServiceCopyEDID");
+    *(void **)&pAVRead = dlsym(RTLD_DEFAULT, "IOAVServiceReadI2C");
+    *(void **)&pAVWrite = dlsym(RTLD_DEFAULT, "IOAVServiceWriteI2C");
     @try {
         id n = Make(@"CBBlueLightClient");
         if (Has(n, @[@"setStrength:commit:", @"getStrength:", @"setEnabled:", @"getBlueLightStatus:"])) nightShift = n;
@@ -121,6 +137,70 @@ static void WriteSystem(NSString *key, double v) {
             }
         }
     } @catch (NSException *e) { NSLog(@"Hush: write %@: %@", key, e); }
+}
+
+// ---------------------------------------------------------------- external monitors
+// Talking to a monitor is slow (tens of milliseconds) and can fail, so all of this runs on its own queue, never on the main thread.
+@interface HushScreen : NSObject
+@property CGDirectDisplayID did;
+@property (copy) NSString *key, *name, *kind;            // apple: macOS sets the backlight, ddc: we ask the monitor, soft: we dim the picture
+@property (strong) id service;
+@property (strong) NSMutableDictionary *val, *max;       // percent now, and the monitor's own top value
+@end
+@implementation HushScreen @end
+
+static NSMutableArray *MonitorServices(void) {           // one entry per connected external monitor: { s: service, e: identity }
+    NSMutableArray *out = [NSMutableArray array];
+    if (!pAVCreate || !pAVRead || !pAVWrite) return out;
+    io_iterator_t it = 0;
+    if (IOServiceGetMatchingServices(MACH_PORT_NULL, IOServiceMatching("DCPAVServiceProxy"), &it) != KERN_SUCCESS) return out;
+    io_service_t io;
+    while ((io = IOIteratorNext(it))) {
+        id where = CFBridgingRelease(IORegistryEntrySearchCFProperty(io, kIOServicePlane, CFSTR("Location"), kCFAllocatorDefault, kIORegistryIterateRecursively));
+        if ([where isKindOfClass:[NSString class]] && [where isEqualToString:@"External"]) {
+            id sv = CFBridgingRelease(pAVCreate(kCFAllocatorDefault, io));
+            if (sv) {
+                NSMutableDictionary *d = [NSMutableDictionary dictionaryWithObject:sv forKey:@"s"]; CFDataRef e = NULL;
+                if (pAVEdid && pAVEdid((__bridge CFTypeRef)sv, &e) == 0 && e) d[@"e"] = CFBridgingRelease(e);
+                [out addObject:d];
+            }
+        }
+        IOObjectRelease(io);
+    }
+    IOObjectRelease(it);
+    return out;
+}
+static BOOL MonitorSet(id sv, int code, int value) {
+    BOOL ok = NO;
+    for (int i = 0; i < 2; i++) {                        // monitors do drop messages, so everyone sends twice
+        uint8_t p[6]; int n = ddc_set(p, (uint8_t)code, (uint16_t)value);
+        usleep(10000); if (pAVWrite((__bridge CFTypeRef)sv, DDC_CHIP, DDC_ADDR, p, (uint32_t)n) == 0) ok = YES;
+    }
+    return ok;
+}
+static BOOL MonitorGet(id sv, int code, int *value, int *max) {
+    for (int i = 0; i < 4; i++) {
+        uint8_t p[4], a[11] = {0}; int n = ddc_get(p, (uint8_t)code);
+        usleep(10000 + 20000 * i); if (pAVWrite((__bridge CFTypeRef)sv, DDC_CHIP, DDC_ADDR, p, (uint32_t)n) != 0) continue;
+        usleep(50000); if (pAVRead((__bridge CFTypeRef)sv, DDC_CHIP, 0, a, sizeof a) != 0) continue;
+        if (ddc_parse(a, (uint8_t)code, value, max)) return YES;
+    }
+    return NO;
+}
+static int ControlCode(NSString *c) { return [c isEqualToString:@"bright"] ? DDC_BRIGHT : [c isEqualToString:@"contrast"] ? DDC_CONTRAST : DDC_VOLUME; }
+
+// The monitor that sound is playing through, or nil when the Mac can already set that volume itself
+static NSString *MonitorSpeaker(void) {
+    AudioObjectPropertyAddress a = { kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyScopeGlobal, 0 };
+    AudioDeviceID dev = 0; UInt32 z = sizeof dev, how = 0;
+    if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &a, 0, NULL, &z, &dev) != 0 || !dev) return nil;
+    a.mSelector = kAudioDevicePropertyTransportType; z = sizeof how;
+    if (AudioObjectGetPropertyData(dev, &a, 0, NULL, &z, &how) != 0 || (how != kAudioDeviceTransportTypeHDMI && how != kAudioDeviceTransportTypeDisplayPort)) return nil;
+    a.mSelector = kAudioDevicePropertyVolumeScalar; a.mScope = kAudioDevicePropertyScopeOutput; Boolean can = 0;
+    if (AudioObjectHasProperty(dev, &a) && AudioObjectIsPropertySettable(dev, &a, &can) == 0 && can) return nil;
+    a.mSelector = kAudioObjectPropertyName; a.mScope = kAudioObjectPropertyScopeGlobal; CFStringRef name = NULL; z = sizeof name;
+    if (AudioObjectGetPropertyData(dev, &a, 0, NULL, &z, &name) != 0 || !name) return @"";
+    return CFBridgingRelease(name);
 }
 
 // ---------------------------------------------------------------- small views and windows
@@ -189,11 +269,12 @@ static NSWindow *Overlay(NSScreen *s, NSInteger level) {
 }
 
 // ---------------------------------------------------------------- app
-@interface Hush : NSObject <NSApplicationDelegate, WKScriptMessageHandler, NSWindowDelegate>
+@interface Hush : NSObject <NSApplicationDelegate, WKScriptMessageHandler, WKNavigationDelegate, NSWindowDelegate>
 @end
 
 static Hush *hush;
 static OSStatus HotKey(EventHandlerCallRef next, EventRef ev, void *ctx);
+static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev, void *ctx);
 
 @implementation Hush {
     JSContext *js;
@@ -212,12 +293,25 @@ static OSStatus HotKey(EventHandlerCallRef next, EventRef ev, void *ctx);
     NSPoint lastMouse; NSRect lastFront; int focusFrame;
     BOOL webReady, pinned, mini, grayByUs, darkByUs; int restLeft;
     double scrollSum; NSTimeInterval closedAt;
-    NSURL *savePath;
+    NSURL *savePath, *runMark;
+    NSMutableArray *screens; dispatch_queue_t ddc; NSMutableDictionary *pending, *mutedAt, *softDim; int scanNo; BOOL flushing;
+    BOOL wantKeys, wantDock, wantGuard; CFMachPortRef tap; CFRunLoopSourceRef tapSource; pid_t guardPid; dispatch_source_t termSource; id activity;
+    int iconMissing; NSTimeInterval iconRebuilt; id scrollMonitor;
+    HushPanel *hud; NSTextField *hudText; NSView *hudBar;
 }
 
 - (void)applicationDidFinishLaunching:(NSNotification *)n {
     baseTables = [NSMutableDictionary dictionary]; filterWins = [NSMutableDictionary dictionary]; focusWins = [NSMutableDictionary dictionary];
     restWins = [NSMutableArray array]; restLabels = [NSMutableArray array]; focusMode = @"off";
+    screens = [NSMutableArray array]; pending = [NSMutableDictionary dictionary]; mutedAt = [NSMutableDictionary dictionary]; softDim = [NSMutableDictionary dictionary];
+    ddc = dispatch_queue_create("hush.ddc", DISPATCH_QUEUE_SERIAL);
+    // stay awake in the background (otherwise macOS slows the timers of apps without a window) and never be closed to save memory
+    activity = [[NSProcessInfo processInfo] beginActivityWithOptions:NSActivityUserInitiatedAllowingIdleSystemSleep reason:@"Keeps the screen filter and schedule running"];
+    [[NSProcessInfo processInfo] disableAutomaticTermination:@"Menu bar app"];
+    signal(SIGTERM, SIG_IGN);   // being asked to stop counts as a normal quit, so the screen is put back first
+    termSource = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGTERM, 0, dispatch_get_main_queue());
+    dispatch_source_set_event_handler(termSource, ^{ [NSApp terminate:nil]; }); dispatch_resume(termSource);
+    [self buildMainMenu];
     LoadSystemControls();
     CGDisplayRestoreColorSyncSettings();
     NSUserDefaults *owed = [NSUserDefaults standardUserDefaults];
@@ -228,6 +322,8 @@ static OSStatus HotKey(EventHandlerCallRef next, EventRef ev, void *ctx);
     NSURL *dir = [sup URLByAppendingPathComponent:@"Hush"];
     [[NSFileManager defaultManager] createDirectoryAtURL:dir withIntermediateDirectories:YES attributes:nil error:nil];
     savePath = [dir URLByAppendingPathComponent:@"settings.json"];
+    runMark = [dir URLByAppendingPathComponent:@"running"];
+    [[NSString stringWithFormat:@"%d", getpid()] writeToURL:runMark atomically:YES encoding:NSUTF8StringEncoding error:nil];
 
     js = [[JSContext alloc] init];
     js.exceptionHandler = ^(JSContext *c, JSValue *e) { NSLog(@"Hush engine: %@", [e toString]); };
@@ -250,10 +346,12 @@ static OSStatus HotKey(EventHandlerCallRef next, EventRef ev, void *ctx);
     [self cmd:@"caps" args:@{ @"gray": @((BOOL)(pSetGray && pGetGray)) }];
     [self sendDisplays];
     [self sendFront:[[NSWorkspace sharedWorkspace] frontmostApplication]];
+    NSTimer *h = [NSTimer scheduledTimerWithTimeInterval:10 target:self selector:@selector(health) userInfo:nil repeats:YES]; h.tolerance = 3;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [self showPanel]; });
 }
 
 - (void)applicationWillTerminate:(NSNotification *)n {
+    if (runMark) [[NSFileManager defaultManager] removeItemAtURL:runMark error:nil];   // a clean goodbye: do not reopen
     if (grayByUs && pSetGray) { pSetGray(false); [self owe:@"gray" to:NO]; }
     CGDisplayRestoreColorSyncSettings();
 }
@@ -330,6 +428,12 @@ static OSStatus HotKey(EventHandlerCallRef next, EventRef ev, void *ctx);
     }
     else if ([op isEqualToString:@"card"]) [self showCard:[a[@"on"] boolValue] size:a[@"size"] top:[a[@"top"] boolValue]];
     else if ([op isEqualToString:@"save"]) [(NSString *)a[@"json"] writeToURL:savePath atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    else if ([op isEqualToString:@"screen"]) [self setScreen:a[@"key"] ctl:a[@"ctl"] to:[a[@"value"] doubleValue]];
+    else if ([op isEqualToString:@"rescan"]) [self scanScreens];
+    else if ([op isEqualToString:@"prefs"]) {
+        wantKeys = [a[@"keys"] boolValue]; wantDock = [a[@"dock"] boolValue]; wantGuard = [a[@"guard"] boolValue];
+        [self setKeys:[a[@"ask"] boolValue]]; [self setGuard]; [self setDock];
+    }
     else if ([op isEqualToString:@"quit"]) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.7 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [NSApp terminate:nil]; });
 }
 
@@ -361,10 +465,16 @@ static OSStatus HotKey(EventHandlerCallRef next, EventRef ev, void *ctx);
         double lo = bt[c * 256 + k], hi = bt[c * 256 + MIN(255, k + 1)];
         out[c][i] = (CGGammaValue)(lo + (hi - lo) * f);
     }
-    CGSetDisplayTransferByTable([d unsignedIntValue], 256, out[0], out[1], out[2]);
+    [self scale:out[0] by:d]; CGSetDisplayTransferByTable([d unsignedIntValue], 256, out[0], out[1], out[2]);
+}
+- (void)scale:(CGGammaValue *)t by:(NSNumber *)d {   // software brightness for screens that take no orders
+    NSNumber *k = softDim[d]; if (k) for (int i = 0; i < 768; i++) t[i] *= k.floatValue;
 }
 - (void)restoreTables {
-    for (NSNumber *d in baseTables) { const float *t = [baseTables[d] bytes]; CGSetDisplayTransferByTable([d unsignedIntValue], 256, t, t + 256, t + 512); }
+    for (NSNumber *d in baseTables) {
+        CGGammaValue t[768]; [baseTables[d] getBytes:t length:sizeof t]; [self scale:t by:d];
+        CGSetDisplayTransferByTable([d unsignedIntValue], 256, t, t + 256, t + 512);
+    }
 }
 
 // ---------------------------------------------------------------- tint overlay (fallback method)
@@ -497,13 +607,14 @@ static OSStatus HotKey(EventHandlerCallRef next, EventRef ev, void *ctx);
         [a addObject:@{ @"id": @(d), @"name": s.localizedName ?: @"Display", @"builtin": @((BOOL)(CGDisplayIsBuiltin(d) != 0)) }];
     }
     [self cmd:@"displays" args:@{ @"list": a }];
+    [self scanScreens];
 }
 - (void)screensChanged {
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(screensSettled) object:nil];
     [self performSelector:@selector(screensSettled) withObject:nil afterDelay:0.5];
 }
 - (void)screensSettled { [self hideFilters]; [filterWins removeAllObjects]; [self sendDisplays]; [self placeAll]; [self performSelector:@selector(placeAll) withObject:nil afterDelay:2]; }   // macOS may still be shuffling windows, so look twice
-- (void)woke { [self cmd:@"wake" args:@{}]; }
+- (void)woke { [self cmd:@"wake" args:@{}]; [self performSelector:@selector(scanScreens) withObject:nil afterDelay:4]; [self health]; }   // monitors need a moment after sleep
 - (void)sendFront:(NSRunningApplication *)a {
     if (!a.bundleIdentifier || [a.bundleIdentifier isEqualToString:[[NSBundle mainBundle] bundleIdentifier]]) return;
     [self cmd:@"front" args:@{ @"bundle": a.bundleIdentifier, @"name": a.localizedName ?: a.bundleIdentifier }];
@@ -516,18 +627,215 @@ static OSStatus HotKey(EventHandlerCallRef next, EventRef ev, void *ctx);
     [l sortUsingComparator:^NSComparisonResult(NSDictionary *x, NSDictionary *y) { return [x[@"name"] localizedCaseInsensitiveCompare:y[@"name"]]; }];
     [self cmd:@"apps" args:@{ @"list": l }];
 }
-- (void)pollSystem { if (panel.visible) [self cmd:@"sys" args:ReadSystem()]; }
+- (void)pollSystem {
+    if (!panel.visible) return;
+    NSMutableDictionary *d = [ReadSystem() mutableCopy]; d[@"keysOk"] = @((BOOL)(tap != NULL)); [self cmd:@"sys" args:d];
+    [self readAppleScreens]; [self sendScreens];
+}
+
+// ---------------------------------------------------------------- brightness, contrast and volume of each screen
+- (void)scanScreens {
+    int no = ++scanNo; NSMutableArray *list = [NSMutableArray array]; NSMutableSet *used = [NSMutableSet set];
+    for (NSScreen *s in [NSScreen screens]) {
+        HushScreen *h = [[HushScreen alloc] init]; h.did = ScreenID(s); h.name = s.localizedName ?: @"Display"; h.val = [NSMutableDictionary dictionary]; h.max = [NSMutableDictionary dictionary];
+        NSString *k = [self keyOf:s]; for (int i = 2; [used containsObject:k]; i++) k = [NSString stringWithFormat:@"%@#%d", [self keyOf:s], i];   // two of the same model
+        h.key = k; [used addObject:k]; float v = -1;
+        if (pGetBright && pSetBright && (!pCanBright || pCanBright(h.did)) && pGetBright(h.did, &v) == 0 && v >= 0) { h.kind = @"apple"; h.val[@"bright"] = @(v * 100); }
+        else {
+            h.kind = @"wait";
+            for (HushScreen *o in screens) if ([o.key isEqualToString:k] && ![o.kind isEqualToString:@"wait"]) { h.kind = o.kind; h.val = o.val; h.max = o.max; h.service = o.service; }   // keep the old answer until the new one is in
+        }
+        [list addObject:h];
+    }
+    screens = list; [self applySoft]; [self sendScreens];
+    NSMutableArray *ask = [NSMutableArray array]; for (HushScreen *h in list) if (![h.kind isEqualToString:@"apple"]) [ask addObject:h];
+    if (!ask.count) return;
+    dispatch_async(ddc, ^{
+        NSMutableArray *sv = MonitorServices(); NSMutableDictionary *got = [NSMutableDictionary dictionary], *mine = [NSMutableDictionary dictionary];
+        for (int pass = 0; pass < 3; pass++) for (HushScreen *h in ask) {   // full identity first, then without the serial number, then the only one left
+            if (mine[h.key]) continue;
+            for (NSDictionary *d in [sv copy]) {
+                uint32_t a = 0, b = 0, c = 0; NSData *e = d[@"e"]; BOOL known = e && edid_ids(e.bytes, (int)e.length, &a, &b, &c);
+                BOOL same = known && a == CGDisplayVendorNumber(h.did) && b == CGDisplayModelNumber(h.did);
+                if (pass == 0 ? same && c == CGDisplaySerialNumber(h.did) : pass == 1 ? same : sv.count == 1 && ask.count - mine.count == 1) { mine[h.key] = d[@"s"]; [sv removeObject:d]; break; }
+            }
+        }
+        for (HushScreen *h in ask) {
+            id s = mine[h.key]; if (!s) continue;
+            NSMutableDictionary *r = [NSMutableDictionary dictionary]; int v, m;
+            for (NSString *c in @[@"bright", @"contrast", @"volume"]) {
+                if (MonitorGet(s, ControlCode(c), &v, &m)) r[c] = @[@(v), @(m)];
+                else if ([c isEqualToString:@"bright"]) break;   // no answer at all: do not keep knocking
+            }
+            if (r[@"bright"]) got[h.key] = @{ @"s": s, @"r": r };
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (no != self->scanNo) return;   // screens changed again meanwhile
+            for (HushScreen *h in ask) {
+                NSDictionary *g = got[h.key]; NSMutableDictionary *val = [NSMutableDictionary dictionary], *max = [NSMutableDictionary dictionary];
+                if (g) {
+                    h.kind = @"ddc"; h.service = g[@"s"];
+                    for (NSString *c in g[@"r"]) { NSArray *x = g[@"r"][c]; max[c] = x[1]; val[c] = @([x[0] doubleValue] * 100 / [x[1] doubleValue]); }
+                } else {
+                    NSNumber *old = [[NSUserDefaults standardUserDefaults] objectForKey:[@"soft." stringByAppendingString:h.key]];
+                    h.kind = @"soft"; h.service = nil; val[@"bright"] = old ?: @100;
+                }
+                h.val = val; h.max = max;
+            }
+            [self applySoft]; [self sendScreens];
+        });
+    });
+}
+- (void)readAppleScreens { float v; for (HushScreen *h in screens) if ([h.kind isEqualToString:@"apple"] && pGetBright && pGetBright(h.did, &v) == 0) h.val[@"bright"] = @(v * 100); }
+- (void)sendScreens {
+    NSMutableArray *a = [NSMutableArray array];
+    for (HushScreen *h in screens) { NSMutableDictionary *d = [NSMutableDictionary dictionaryWithDictionary:h.val]; d[@"key"] = h.key; d[@"name"] = h.name; d[@"kind"] = h.kind; [a addObject:d]; }
+    [self cmd:@"screens" args:@{ @"list": a }];
+}
+- (void)applySoft {
+    NSMutableDictionary *n = [NSMutableDictionary dictionary];
+    for (HushScreen *h in screens) if ([h.kind isEqualToString:@"soft"]) { double v = [h.val[@"bright"] doubleValue]; if (v < 99.5) n[@(h.did)] = @(0.12 + 0.88 * v / 100); }   // never fully black
+    if ([n isEqualToDictionary:softDim]) return;
+    softDim = n; [self cmd:@"redraw" args:@{}];
+}
+- (HushScreen *)screenKeyed:(NSString *)k { for (HushScreen *h in screens) if ([h.key isEqualToString:k]) return h; return nil; }
+- (void)setScreen:(NSString *)key ctl:(NSString *)c to:(double)v {
+    HushScreen *h = [self screenKeyed:key]; if (!h || !h.val[c]) return;
+    v = MAX(0, MIN(100, v)); h.val[c] = @(v);
+    if ([h.kind isEqualToString:@"apple"]) { if (pSetBright) pSetBright(h.did, (float)MAX(0.01, v / 100)); }
+    else if ([h.kind isEqualToString:@"soft"]) { [[NSUserDefaults standardUserDefaults] setDouble:v forKey:[@"soft." stringByAppendingString:key]]; [self performSelector:@selector(applySoft) withObject:nil afterDelay:0]; }
+    else if (h.service) {
+        // while a slider moves, only the newest value matters: older ones that were not sent yet are replaced
+        pending[[NSString stringWithFormat:@"%@/%@", key, c]] = @[h.service, @(ControlCode(c)), @((int)lround(v * [h.max[c] doubleValue] / 100))];
+        [self flush];
+    }
+}
+- (void)flush {
+    if (flushing || !pending.count) return;
+    NSArray *jobs = [pending allValues]; [pending removeAllObjects]; flushing = YES;
+    dispatch_async(ddc, ^{
+        for (NSArray *j in jobs) MonitorSet(j[0], [j[1] intValue], [j[2] intValue]);
+        dispatch_async(dispatch_get_main_queue(), ^{ self->flushing = NO; [self flush]; });
+    });
+}
+
+// ---------------------------------------------------------------- brightness and volume keys
+- (void)setKeys:(BOOL)ask {
+    if (!wantKeys) {
+        if (tap) { CGEventTapEnable(tap, false); CFRunLoopRemoveSource(CFRunLoopGetMain(), tapSource, kCFRunLoopCommonModes); CFRelease(tapSource); CFMachPortInvalidate(tap); CFRelease(tap); tap = NULL; tapSource = NULL; }
+        return;
+    }
+    if (tap) { if (!CGEventTapIsEnabled(tap)) CGEventTapEnable(tap, true); return; }
+    if (!AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)@{ (__bridge NSString *)kAXTrustedCheckOptionPrompt: @(ask) })) return;   // health tries again, so it starts working once allowed
+    tap = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap, kCGEventTapOptionDefault, CGEventMaskBit(14) | CGEventMaskBit(kCGEventKeyDown), KeyTap, NULL);
+    if (!tap) return;
+    tapSource = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0);
+    CFRunLoopAddSource(CFRunLoopGetMain(), tapSource, kCFRunLoopCommonModes); CGEventTapEnable(tap, true);
+}
+- (void)tapStopped { if (tap && wantKeys) CGEventTapEnable(tap, true); }
+// Returns YES when Hush dealt with the key, so macOS should not. Every key that is not brightness or volume passes straight through.
+- (BOOL)mediaKey:(int)k fine:(BOOL)fine {
+    double by = fine ? 100.0 / 64 : 100.0 / 16;
+    if (k == 2 || k == 3) {   // brightness: the screen under the pointer
+        NSPoint m = [NSEvent mouseLocation]; CGDirectDisplayID d = 0;
+        for (NSScreen *s in [NSScreen screens]) if (NSPointInRect(m, s.frame)) d = ScreenID(s);
+        for (HushScreen *h in screens) if (h.did == d) {
+            if (!h.val[@"bright"] || [h.kind isEqualToString:@"apple"]) return NO;   // macOS already does this one well
+            [self step:h ctl:@"bright" to:[h.val[@"bright"] doubleValue] + (k == 2 ? by : -by) label:@"Brightness"]; return YES;
+        }
+        return NO;
+    }
+    NSString *spk = MonitorSpeaker(); if (!spk) return NO;
+    HushScreen *h = nil; int n = 0;
+    for (HushScreen *x in screens) if (x.val[@"volume"] && [x.kind isEqualToString:@"ddc"]) { n++; if (!h || [x.name isEqualToString:spk]) h = x; }
+    if (!h || (n > 1 && ![h.name isEqualToString:spk])) return NO;
+    double v = [h.val[@"volume"] doubleValue]; NSNumber *was = mutedAt[h.key];
+    if (k == 7) { if (was) { [mutedAt removeObjectForKey:h.key]; v = was.doubleValue; } else { mutedAt[h.key] = @(v); v = 0; } }
+    else { if (was) v = was.doubleValue; [mutedAt removeObjectForKey:h.key]; v += k == 0 ? by : -by; }
+    [self step:h ctl:@"volume" to:v label:@"Volume"]; return YES;
+}
+- (void)step:(HushScreen *)h ctl:(NSString *)c to:(double)v label:(NSString *)t {
+    v = MAX(0, MIN(100, v)); [self setScreen:h.key ctl:c to:v]; [self sendScreens]; [self hud:t value:v on:h.did];
+}
+- (void)hud:(NSString *)t value:(double)v on:(CGDirectDisplayID)d {
+    NSScreen *s = [NSScreen mainScreen]; for (NSScreen *x in [NSScreen screens]) if (ScreenID(x) == d) s = x;
+    if (!hud) {
+        hud = [[HushPanel alloc] initWithContentRect:NSMakeRect(0, 0, 240, 62) styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel backing:NSBackingStoreBuffered defer:NO];
+        hud.releasedWhenClosed = NO; hud.opaque = NO; hud.backgroundColor = [NSColor clearColor]; hud.hidesOnDeactivate = NO; hud.ignoresMouseEvents = YES; hud.level = NSStatusWindowLevel + 3;
+        hud.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary | NSWindowCollectionBehaviorStationary;
+        NSView *r = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 240, 62)]; r.wantsLayer = YES; r.layer.cornerRadius = 16; r.layer.backgroundColor = [[NSColor colorWithSRGBRed:0.153 green:0.137 blue:0.169 alpha:0.96] CGColor];
+        hudText = [self label:@"" size:13 color:[NSColor colorWithSRGBRed:0.86 green:0.81 blue:0.76 alpha:1] in:r y:32];
+        NSView *back = [[NSView alloc] initWithFrame:NSMakeRect(20, 18, 200, 6)]; back.wantsLayer = YES; back.layer.cornerRadius = 3; back.layer.masksToBounds = YES; back.layer.backgroundColor = [[NSColor colorWithSRGBRed:0.29 green:0.263 blue:0.31 alpha:1] CGColor]; [r addSubview:back];
+        hudBar = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 0, 6)]; hudBar.wantsLayer = YES; hudBar.layer.backgroundColor = [[NSColor colorWithSRGBRed:0.875 green:0.635 blue:0.467 alpha:1] CGColor]; [back addSubview:hudBar];
+        hud.contentView = r;
+    }
+    hudText.stringValue = [NSString stringWithFormat:@"%@ %d%%", t, (int)lround(v)]; hudBar.frame = NSMakeRect(0, 0, 200 * v / 100, 6);
+    [hud setFrameOrigin:NSMakePoint(NSMidX(s.frame) - 120, NSMinY(s.visibleFrame) + 60)]; [hud orderFrontRegardless];
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(hideHud) object:nil]; [self performSelector:@selector(hideHud) withObject:nil afterDelay:1.3];
+}
+- (void)hideHud { [hud orderOut:nil]; }
+
+// ---------------------------------------------------------------- staying available
+- (BOOL)iconHidden {   // no room in the menu bar, or parked behind the camera notch
+    NSWindow *w = item.button.window; if (!w || w.frame.size.width < 2) return YES;
+    double mid = NSMidX(w.frame);
+    for (NSScreen *s in [NSScreen screens]) if (mid >= NSMinX(s.frame) && mid <= NSMaxX(s.frame) && NSMaxY(w.frame) > NSMinY(s.frame) && NSMinY(w.frame) < NSMaxY(s.frame)) {
+        NSRect l = s.auxiliaryTopLeftArea, r = s.auxiliaryTopRightArea;
+        return NSEqualPoints(s.frame.origin, NSZeroPoint) && l.size.width > 0 && r.size.width > 0 && mid > NSMaxX(l) && mid < NSMinX(r);
+    }
+    return YES;
+}
+- (void)health {
+    if (!item.visible) item.visible = YES;
+    iconMissing = [self iconHidden] ? iconMissing + 1 : 0;
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    if (iconMissing >= 2 && now - iconRebuilt > 300) { iconRebuilt = now; [[NSStatusBar systemStatusBar] removeStatusItem:item]; [self buildStatusItem]; [self cmd:@"refresh" args:@{}]; }
+    [self setDock]; [self setKeys:NO];
+}
+- (void)setDock {
+    NSInteger want = wantDock || iconMissing >= 2 ? NSApplicationActivationPolicyRegular : NSApplicationActivationPolicyAccessory;
+    if ([NSApp activationPolicy] == want) return;
+    BOOL open = panel.visible; [NSApp setActivationPolicy:want]; if (open) [panel orderFrontRegardless];
+}
+- (void)buildMainMenu {   // needed in the Dock, and for copy and paste in the text boxes
+    NSMenu *bar = [[NSMenu alloc] init], *app = [[NSMenu alloc] initWithTitle:@"Hush"], *edit = [[NSMenu alloc] initWithTitle:@"Edit"];
+    [app addItemWithTitle:@"Open Hush" action:@selector(showPanel) keyEquivalent:@"o"].target = self;
+    [app addItemWithTitle:@"Quit Hush" action:@selector(menuQuit) keyEquivalent:@"q"].target = self;
+    [edit addItemWithTitle:@"Undo" action:NSSelectorFromString(@"undo:") keyEquivalent:@"z"]; [edit addItemWithTitle:@"Cut" action:@selector(cut:) keyEquivalent:@"x"];
+    [edit addItemWithTitle:@"Copy" action:@selector(copy:) keyEquivalent:@"c"]; [edit addItemWithTitle:@"Paste" action:@selector(paste:) keyEquivalent:@"v"]; [edit addItemWithTitle:@"Select All" action:@selector(selectAll:) keyEquivalent:@"a"];
+    for (NSMenu *m in @[app, edit]) { NSMenuItem *i = [[NSMenuItem alloc] initWithTitle:m.title action:NULL keyEquivalent:@""]; i.submenu = m; [bar addItem:i]; }
+    [NSApp setMainMenu:bar];
+}
+// A tiny shell waits for this process to end. If Hush went without saying goodbye, it opens it again.
+// It gives up when Hush lasted under a minute, so a broken version cannot keep restarting.
+- (void)setGuard {
+    if (!wantGuard) { if (guardPid) { kill(guardPid, SIGKILL); waitpid(guardPid, NULL, 0); guardPid = 0; } return; }
+    if (guardPid || !runMark) return;
+    const char *script = [[NSString stringWithContentsOfURL:[[NSBundle mainBundle] URLForResource:@"guard" withExtension:@"sh"] encoding:NSUTF8StringEncoding error:nil] UTF8String]; if (!script) return;
+    char me[16]; snprintf(me, sizeof me, "%d", getpid());
+    char *argv[] = { "/bin/sh", "-c", (char *)script, "hush-guard", me, (char *)[[[NSBundle mainBundle] bundlePath] fileSystemRepresentation], (char *)[runMark.path fileSystemRepresentation], NULL };
+    posix_spawnattr_t at; posix_spawnattr_init(&at); sigset_t def; sigemptyset(&def); sigaddset(&def, SIGTERM);
+    posix_spawnattr_setsigdefault(&at, &def); posix_spawnattr_setflags(&at, POSIX_SPAWN_SETSID | POSIX_SPAWN_SETSIGDEF);
+    if (posix_spawn(&guardPid, "/bin/sh", NULL, &at, argv, environ) != 0) guardPid = 0;
+    posix_spawnattr_destroy(&at);
+}
+- (void)webViewWebContentProcessDidTerminate:(WKWebView *)w {   // the page crashed: load it again
+    if (w == web) webReady = NO; else cardReady = NO;
+    NSURL *page = [[NSBundle mainBundle] URLForResource:w == web ? @"ui" : @"card" withExtension:@"html"];
+    if (page) [w loadFileURL:page allowingReadAccessToURL:[page URLByDeletingLastPathComponent]];
+}
 
 // ---------------------------------------------------------------- menu bar item
 - (void)buildStatusItem {
     item = [[NSStatusBar systemStatusBar] statusItemWithLength:NSVariableStatusItemLength];
+    item.autosaveName = @"HushMenu"; item.behavior = 0; item.visible = YES;   // it cannot be dragged away, and macOS remembers its place
     NSImage *i = [NSImage imageWithSystemSymbolName:@"sun.haze.fill" accessibilityDescription:@"Hush"];
     if (!i) i = [NSImage imageWithSystemSymbolName:@"moon.fill" accessibilityDescription:@"Hush"];
     if (i) { i.template = YES; item.button.image = i; } else item.button.title = @"Hush";
     item.button.toolTip = @"Hush. Scroll here to dim, right-click for scenes.";
     item.button.target = self; item.button.action = @selector(clicked);
     [item.button sendActionOn:NSEventMaskLeftMouseUp | NSEventMaskRightMouseUp];
-    [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskScrollWheel handler:^NSEvent *(NSEvent *e) {
+    if (!scrollMonitor) scrollMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskScrollWheel handler:^NSEvent *(NSEvent *e) {
         if (e.window != self->item.button.window) return e;
         self->scrollSum += e.hasPreciseScrollingDeltas ? e.scrollingDeltaY / 6 : e.scrollingDeltaY * 3;
         int by = (int)self->scrollSum;
@@ -565,7 +873,7 @@ static OSStatus HotKey(EventHandlerCallRef next, EventRef ev, void *ctx);
     double k = MAX(0.8, MIN(1.25, MIN(v.width / 1470, v.height / 860)));
     return MIN(k, (v.height - 16) / (mini ? 244 : 664));
 }
-- (NSScreen *)iconScreen { return item.button.window.screen ?: [NSScreen mainScreen]; }
+- (NSScreen *)iconScreen { return ([self iconHidden] ? nil : item.button.window.screen) ?: [NSScreen mainScreen]; }
 - (NSSize)panelSizeOn:(NSScreen *)s { double k = [self panelScale:s]; return NSMakeSize(round(372 * k), round((mini ? 244 : 664) * k)); }
 - (void)buildPanel {
     NSSize z = NSMakeSize(372, mini ? 244 : 664);
@@ -595,6 +903,7 @@ static OSStatus HotKey(EventHandlerCallRef next, EventRef ev, void *ctx);
     if (pinned && [self spotFor:panel on:[self homeFor:panel]]) [self placePanel];
     else if (!pinned || !panel.visible) {
         NSRect b = item.button.window.frame, f = panel.frame; NSRect v = [self iconScreen].visibleFrame;
+        if ([self iconHidden]) b = NSMakeRect(NSMaxX(v), 0, 0, 0);   // no icon to hang from: top right
         double x = MAX(NSMinX(v) + 8, MIN(NSMidX(b) - f.size.width / 2, NSMaxX(v) - f.size.width - 8));
         [self move:panel to:NSMakeRect(x, NSMaxY(v) - f.size.height - 6, f.size.width, f.size.height)];
         if (pinned) { [self rememberSpot:panel]; [self placePanel]; }
@@ -625,6 +934,7 @@ static OSStatus HotKey(EventHandlerCallRef next, EventRef ev, void *ctx);
     [cfg.userContentController addScriptMessageHandler:self name:@"hush"];
     HushWeb *w = [[HushWeb alloc] initWithFrame:root.bounds configuration:cfg];
     w.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    w.navigationDelegate = self;
     @try { [w setValue:@NO forKey:@"drawsBackground"]; } @catch (NSException *e) {}   // no white flash while loading
     [root addSubview:w];
     NSURL *page = [[NSBundle mainBundle] URLForResource:name withExtension:@"html"];
@@ -829,6 +1139,20 @@ static OSStatus HotKey(EventHandlerCallRef next, EventRef ev, void *ctx) {
     EventHotKeyID hid;
     if (GetEventParameter(ev, kEventParamDirectObject, typeEventHotKeyID, NULL, sizeof hid, NULL, &hid) == noErr) [hush hotKey:hid.id];
     return noErr;
+}
+
+static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev, void *ctx) {
+    if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) { [hush tapStopped]; return ev; }
+    CGEventFlags f = CGEventGetFlags(ev); BOOL fine = (f & kCGEventFlagMaskShift) && (f & kCGEventFlagMaskAlternate); int key = -1;
+    if (type == kCGEventKeyDown) {
+        int64_t c = CGEventGetIntegerValueField(ev, kCGKeyboardEventKeycode);
+        if (c == 144) key = 2; else if (c == 145) key = 3; else return ev;   // only the two brightness keys, nothing you type
+    } else {
+        NSEvent *e = [NSEvent eventWithCGEvent:ev]; if (!e || e.type != 14 || e.subtype != 8) return ev;
+        int k = (int)((e.data1 & 0xFFFF0000) >> 16); if (((e.data1 & 0xFF00) >> 8) != 0x0A) return ev;
+        if (k == 0 || k == 1 || k == 2 || k == 3 || k == 7) key = k; else return ev;
+    }
+    return [hush mediaKey:key fine:fine] ? NULL : ev;
 }
 
 int main(void) {

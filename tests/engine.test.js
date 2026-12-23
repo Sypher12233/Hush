@@ -64,6 +64,14 @@ cmd('session'); step(); let done0 = I.state().quotes.done; for (let i = 0; i < 7
 // a session ignores sleep and time while Hush was closed
 E.init(null); step(); cmd('session'); run(600000, 60000); step(5 * 3600000); run(600000, 60000); r = []; for (let i = 0; i < 3; i++) r.push(...step(60000).actions); const s3 = r.filter(a => a.op == 'save').pop().json; T += 8 * 3600000; E.init(s3); step(); cmd('session'); step(); A(Math.abs(I.state().quotes.done - 23 / 60) < .05, I.state().quotes.done);
 for (const b of ['{"quotes":5}', '{"quotes":{"order":3,"log":null,"own":{}}}', '{"quotes":{"order":["gone"],"pos":99}}']) { E.init(b); A(step().card.q.t); }
+// screens and preferences
+E.init(null); r = step(); A.deepEqual(r.actions.find(a => a.op == 'prefs'), { op: 'prefs', keys: false, dock: true, guard: true, ask: false });
+cmd('screens', { list: [{ key: 'a', name: 'Built-in', kind: 'apple', bright: 60 }, { key: 'b', name: 'Dell', kind: 'ddc', bright: 40, contrast: 70 }] });
+cmd('screen', { key: 'b', ctl: 'bright', value: 130 }); r = step(); A.deepEqual(r.actions.filter(a => a.op == 'screen'), [{ op: 'screen', key: 'b', ctl: 'bright', value: 100 }]); A.equal(r.view.screens[1].bright, 100);
+cmd('screen', { key: '*', ctl: 'bright', value: 25 }); A.equal(step().actions.filter(a => a.op == 'screen').length, 2);
+cmd('screen', { key: '*', ctl: 'contrast', value: 25 }); cmd('screen', { key: 'a', ctl: 'volume', value: 5 }); cmd('screen', { key: 'zz', ctl: 'bright', value: 5 }); A.equal(step().actions.filter(a => a.op == 'screen').length, 1);   // only what a screen has
+cmd('prefs', { keys: true }); r = step(); A.equal(r.actions.find(a => a.op == 'prefs').ask, true); E.init(r.actions.find(a => a.op == 'save').json); A.equal(step().actions.find(a => a.op == 'prefs').keys, true);
+cmd('scene', { id: 'clear' }); run(1500); step(); cmd('redraw'); A(step().actions.some(a => a.op == 'restore'));
 // window placement: on screen, clear of widgets whenever that is possible, stable, and shrinks only when it must
 const fit = q => JSON.parse(E.fit(JSON.stringify(Object.assign({ min: 280, spot: [0.02, 0.96], avoid: [] }, q)))), hit = (a, b) => a[0] < b[0] + b[2] && a[0] + a[2] > b[0] && a[1] < b[1] + b[3] && a[1] + a[3] > b[1];
 const air = [0, 0, 1470, 900], W = [[20, 700, 170, 170], [200, 700, 350, 170], [20, 340, 350, 340]];
