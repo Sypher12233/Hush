@@ -1,0 +1,15 @@
+# macOS
+.DS_Store
+._*
+# build output (build.log contains details of the Mac it ran on)
+build.log
+*.app
+node_modules/
+package-lock.json
+# personal data and secrets, never commit
+settings.json
+.env*
+*.pem
+*.key
+*.p12
+*.mobileprovision

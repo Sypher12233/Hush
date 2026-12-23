@@ -1,0 +1,67 @@
+process.env.TZ = 'Europe/London';
+global.QUOTES = require('../quotes.js');
+const E = require('../engine.js'), A = require('assert'), I = E._;
+let T = new Date(2026, 11, 23, 14, 0).getTime(); E.now = () => T;
+const cmd = (n, a) => E.cmd(n, a ? JSON.stringify(a) : ''), step = (ms = 33, idle = 0) => { T += ms; return JSON.parse(E.step(idle)); };
+const run = (ms, d = 100) => { let r = []; for (let i = 0; i < ms; i += d) r.push(...step(d).actions); return r; };
+const D = { list: [{ id: 1, name: 'Built-in', builtin: true }, { id: 2, name: 'Dell' }] };
+
+// curves: monotone, in range, never unreadable, for a wide sweep incl. extremes
+let n = 0;
+for (const warm of [0, 50, 100]) for (const dim of [0, 50, 100]) for (const whites of [0, 50, 100]) for (const contrast of [0, 50, 100]) for (const tint of ['none', 'rose', 'green', 'teal']) {
+  const v = I.vec(I.look({ warm, dim, whites, contrast, tint, tintAmt: 100 }));
+  for (const mul of [1, .35]) { const t = I.tables(v, mul); for (const c of t) for (let i = 0; i < 256; i++) { A(c[i] >= 0 && c[i] <= 1); if (i) A(c[i] >= c[i - 1]); }
+    A(Math.max(t[0][255], t[1][255], t[2][255]) >= .119); n++; }
+}
+const id = I.tables(I.vec(I.look()), 1); id.forEach(c => c.forEach((y, i) => A(Math.abs(y - i / 255) < 1e-3)));
+console.log('curves ok', n);
+const s = I.sun(new Date(T), 51.48, 0), j = I.sun(new Date(2026, 5, 21), 51.48, 0); const f = m => (m / 60 | 0) + ':' + String(m % 60).padStart(2, '0');
+console.log('Greenwich 23 Dec', f(s.rise), f(s.set), '| 21 Jun', f(j.rise), f(j.set)); A(I.sun(new Date(T), 80, 0) === null);
+
+E.init(null); cmd('displays', D); let r = run(2500); A(r.some(a => a.op == 'gamma' && a.ids.length == 2));
+cmd('scene', { id: 'relief' }); r = run(600); A(r.some(a => a.op == 'dark' && a.on)); A(r.some(a => a.op == 'save')); A.equal(I.cur().dim, 35);
+// off fades to neutral then restores
+cmd('on', { value: false }); r = run(2000); A(r.some(a => a.op == 'restore')); A.equal(I.cur().dim, 0);
+cmd('on'); run(1000); A.equal(I.cur().dim, 35);
+cmd('compare', { value: true }); run(600); A.equal(I.cur().dim, 0); cmd('compare', { value: false }); run(600); A.equal(I.cur().dim, 35);
+cmd('pause', { min: 1 }); run(3000); A.equal(I.cur().dim, 0); run(65000, 1000); A.equal(I.cur().dim, 35);
+// app rules swap and come back
+cmd('rule', { bundle: 'x.photo', name: 'Photo', scene: 'clear' }); cmd('front', { bundle: 'x.photo', name: 'Photo' }); run(1200); A.equal(I.cur().dim, 0);
+cmd('front', { bundle: 'y', name: 'Y' }); run(1200); A.equal(I.cur().dim, 35); A.equal(I.state().sceneId, 'relief');
+// manual change inside a rule survives leaving
+cmd('front', { bundle: 'x.photo' }); run(1200); cmd('look', { dim: 20 }); run(300); cmd('front', { bundle: 'y' }); run(1200); A.equal(I.cur().dim, 20);
+// schedule: 14:0x is day; crossing 18:00 starts the evening fade; manual change holds
+cmd('auto', { on: true }); run(3000); A.equal(I.state().sceneId, 'softday');
+T = new Date(2026, 11, 23, 17, 59, 30).getTime(); run(60000, 1000); A.equal(I.state().sceneId, 'evening'); const w = I.cur().warm; A(w < 20); run(21 * 60000, 1000); A.equal(I.cur().warm, 38);
+cmd('scene', { id: 'paper' }); run(60000, 1000); A.equal(I.state().sceneId, 'paper');
+T = new Date(2026, 11, 24, 2, 0).getTime(); run(2000, 1000); A.equal(I.state().sceneId, 'night');
+// breaks
+cmd('breaks', { on: true, every: 5, secs: 20 }); r = run(5 * 60000 + 2000, 1000); A.equal(r.filter(a => a.op == 'break').length, 1); cmd('breakDone');
+for (let i = 0; i < 400; i++) A(!step(1000, 200).actions.some(a => a.op == 'break')); // idle = no break
+// gentle wake
+cmd('scene', { id: 'clear' }); run(1500); cmd('wake'); r = step(); A.equal(r.next, 33); const g = r.actions.find(a => a.op == 'gamma'); A(g.r[255] < .4); r = run(15000); A(r.some(a => a.op == 'restore'));
+// overlay method, exclusion, persistence, bad save
+cmd('scene', { id: 'ember' }); run(1500); cmd('method', { value: 'overlay' }); r = step(); A(r.actions.some(a => a.op == 'overlay' && a.color.a > .5));
+cmd('exclude', { name: 'Dell', value: true }); r = step(); A.deepEqual(r.actions.find(a => a.op == 'overlay').ids, [1]);
+cmd('saveScene', { name: 'Mine' }); r = step(); const sv = r.actions.find(a => a.op == 'save').json; E.init(sv); A.equal(I.state().custom.length, 1); const cid = I.state().custom[0].id;
+cmd('auto', { block: 'day', scene: cid }); cmd('deleteScene', { id: cid }); A.equal(I.state().auto.blocks[0].scene, 'softday');
+for (const bad of ['{', '5', '[]', '{"look":5,"custom":3,"auto":{"blocks":1}}', '{"auto":null}']) { E.init(bad); step(); }
+A(r = JSON.parse(E.step(0))); cmd('nope'); cmd('look', { warm: 'x', tint: 'zz' }); step();
+for (const b of I.BUILTIN) console.log(b.name.padEnd(12), JSON.stringify(I.stats(b.look)), I.white(I.vec(b.look)).map(x => Math.round(x * 255)).join(','));
+// quotes: hold for hours, no repeats in a cycle, survive restarts, hide, own quotes
+E.init(null); let q0 = step().card.q.id; A.equal(q0, 'karpathy');
+let seen = new Set([q0]), cards = 0; for (let i = 0; i < 239; i++) { const c = step(60000).card; if (c) cards++; } A.equal(cards, 0);
+for (let k = 0; k < 22; k++) for (let i = 0; i < 241; i++) { const c = step(60000).card; if (c) { A(!seen.has(c.q.id), 'repeat ' + c.q.id); A.equal(c.quick, false); seen.add(c.q.id); } }
+A.equal(seen.size, 24); console.log('distinct in one cycle', seen.size);
+r = []; for (let i = 0; i < 500; i++) r.push(...step(60000).actions); const s2 = r.filter(a => a.op == 'save').pop().json; const before = JSON.parse(s2).quotes; E.init(s2); A.equal(step().card.q.id, before.order[before.pos]);
+cmd('quoteNext'); const a1 = step().card.q.id; cmd('quotePrev'); A.notEqual(step().card.q.id, a1); cmd('quoteNext'); A.equal(step().card.q.id, a1);
+cmd('quoteHide'); A.notEqual(step().card.q.id, a1); for (let i = 0; i < 60; i++) { cmd('quoteNext'); A.notEqual(step().card.q.id, a1); }
+cmd('quoteAdd', { t: 'Mine <b>', a: 'Me' }); r = step().card; A.equal(r.q.t, 'Mine <b>'); A(r.q.f && r.q.bg); cmd('quoteHide'); step(); A.equal(I.state().quotes.own.length, 0);
+cmd('session'); let cc = 0; for (let i = 0; i < 90; i++) if (step(60000).card) cc++; A(cc >= 89); cmd('session'); r = step().card; A(Math.abs(r.done - 1.5) < .01, r.done); A.equal(r.session, 0);
+cmd('hours', { by: -5 }); A.equal(step().card.done, 0); cmd('hours', { total: 100 }); cmd('hours', { by: 7 }); r = step(); A.equal(r.card.done, 107); A.equal(r.view.quotes.pace.week, 7); console.log('pace', JSON.stringify(r.view.quotes.pace));
+cmd('quote', { hold: true }); step(); for (let i = 0; i < 30; i++) A(!step(3600000).card);
+cmd('session'); step(); let done0 = I.state().quotes.done; for (let i = 0; i < 780; i++) step(60000); A.equal(I.state().quotes.start, 0); A(I.state().quotes.done - done0 <= 12.01);
+// a session ignores sleep and time while Hush was closed
+E.init(null); step(); cmd('session'); run(600000, 60000); step(5 * 3600000); run(600000, 60000); r = []; for (let i = 0; i < 3; i++) r.push(...step(60000).actions); const s3 = r.filter(a => a.op == 'save').pop().json; T += 8 * 3600000; E.init(s3); step(); cmd('session'); step(); A(Math.abs(I.state().quotes.done - 23 / 60) < .05, I.state().quotes.done);
+for (const b of ['{"quotes":5}', '{"quotes":{"order":3,"log":null,"own":{}}}', '{"quotes":{"order":["gone"],"pos":99}}']) { E.init(b); A(step().card.q.t); }
+console.log('ALL OK');

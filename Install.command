@@ -1,0 +1,25 @@
+#!/bin/bash
+# Builds Hush on this Mac and puts it in your own Applications folder.
+cd "$(dirname "$0")" || exit 1
+echo "Installing Hush"
+if ! xcrun --find clang >/dev/null 2>&1; then
+  echo "Apple's free Command Line Tools are needed. A window will open: click Install."
+  echo "When it finishes, open this file again."
+  xcode-select --install 2>/dev/null
+  read -r -p "Press Return to close. "; exit 1
+fi
+LOG="$PWD/build.log"; APP="$HOME/Applications/Hush.app"; TMP="$(mktemp -d)/Hush.app"
+mkdir -p "$TMP/Contents/MacOS" "$TMP/Contents/Resources" "$HOME/Applications"
+sw_vers > "$LOG"
+if ! xcrun clang -fobjc-arc -O2 -mmacosx-version-min=12.0 main.m -o "$TMP/Contents/MacOS/Hush" \
+  -framework Cocoa -framework WebKit -framework JavaScriptCore -framework QuartzCore \
+  -framework ServiceManagement -framework Carbon >> "$LOG" 2>&1; then
+  grep -A3 "error" "$LOG" | head -40
+  echo "The build failed. The full output is in build.log in this folder."
+  read -r -p "Press Return to close. "; exit 1
+fi
+cp Info.plist "$TMP/Contents/"; cp engine.js quotes.js ui.html card.html Hush.icns "$TMP/Contents/Resources/"
+codesign --force --sign - "$TMP" >> "$LOG" 2>&1
+pgrep -xq Hush && { open 'hush://quit'; sleep 3; pkill -x Hush; }
+rm -rf "$APP"; mv "$TMP" "$APP" && open "$APP" && echo "installed OK" >> "$LOG"
+echo "Done. Hush is in your menu bar (the hazy sun)."
