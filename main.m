@@ -312,7 +312,7 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
     double scrollSum; NSTimeInterval closedAt;
     NSURL *savePath, *runMark;
     NSMutableArray *screens; dispatch_queue_t ddc; NSMutableDictionary *pending, *mutedAt, *softDim; int scanNo; BOOL flushing;
-    BOOL matchAll; CGDirectDisplayID focusScreen; NSTimeInterval clickedAt; NSTimer *followTimer;   // brightness: all alike, or the screen in use
+    BOOL matchAll, oneAtATime; CGDirectDisplayID focusScreen; NSTimeInterval clickedAt; NSTimer *followTimer;   // brightness: all alike, or the screen in use
     BOOL wantKeys, wantDock, wantGuard; CFMachPortRef tap; CFRunLoopSourceRef tapSource; pid_t guardPid; dispatch_source_t termSource; id activity;
     int iconMissing; NSTimeInterval iconRebuilt; id scrollMonitor;
     HushPanel *hud; HushMeter *hudMeter; NSImageView *hudIcon;
@@ -450,7 +450,7 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
     else if ([op isEqualToString:@"screen"]) [self setScreen:a[@"key"] ctl:a[@"ctl"] to:[a[@"value"] doubleValue]];
     else if ([op isEqualToString:@"rescan"]) [self scanScreens];
     else if ([op isEqualToString:@"prefs"]) {
-        matchAll = ![a[@"bright"] isEqual:@"single"]; wantKeys = [a[@"keys"] boolValue]; wantDock = [a[@"dock"] boolValue]; wantGuard = [a[@"guard"] boolValue];
+        matchAll = [a[@"bright"] isEqual:@"mirror"]; oneAtATime = [a[@"bright"] isEqual:@"single"]; wantKeys = [a[@"keys"] boolValue]; wantDock = [a[@"dock"] boolValue]; wantGuard = [a[@"guard"] boolValue];
         [self setKeys:[a[@"ask"] boolValue]]; [self setGuard]; [self setDock]; [self watchBrightness];
     }
     else if ([op isEqualToString:@"quit"]) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.7 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [NSApp terminate:nil]; });
@@ -744,7 +744,7 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
 // ---------------------------------------------------------------- brightness and volume keys
 - (BOOL)hasApple { for (HushScreen *h in screens) if ([h.kind isEqualToString:@"apple"]) return YES; return NO; }
 // Matching the Mac's own display only means watching it, so that mode needs no keys and no permission unless the lid is closed.
-- (BOOL)needKeys { return wantKeys || !matchAll || (screens.count && ![self hasApple]); }
+- (BOOL)needKeys { return wantKeys || oneAtATime || (matchAll && screens.count && ![self hasApple]); }
 - (void)watchBrightness {
     [followTimer invalidate]; followTimer = nil; if (!matchAll) return;
     followTimer = [NSTimer timerWithTimeInterval:0.35 target:self selector:@selector(followMac) userInfo:nil repeats:YES]; followTimer.tolerance = 0.1;
@@ -790,6 +790,7 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
             for (HushScreen *h in screens) if (h.val[@"bright"]) { if (v < 0) v = [h.val[@"bright"] doubleValue] + (k == 2 ? by : -by); [self step:h ctl:@"bright" to:v label:@"Brightness"]; any = YES; }
             return any;
         }
+        if (!oneAtATime) return NO;
         CGDirectDisplayID d = [self targetScreen];
         for (HushScreen *h in screens) if (h.did == d) {
             if ([h.kind isEqualToString:@"apple"]) { [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(learnHudPlace) object:nil]; [self performSelector:@selector(learnHudPlace) withObject:nil afterDelay:0.4]; }

@@ -1,6 +1,6 @@
 # Hush
 
-A macOS menu bar app for light-sensitive eyes, with a desktop card of quotes that change every few hours.
+A macOS menu bar app for light-sensitive eyes, with a desktop card of quotes that change through the day.
 
 ![Hush panel](docs/panel.png)
 
@@ -32,7 +32,7 @@ You need macOS 12 or later. Hush is made and used on macOS 27 with Apple silicon
    bash Install.command
    ```
 
-Hush opens by itself and sits in your menu bar as a hazy sun. The app goes in the `Applications` folder inside your home folder.
+Hush opens with a short welcome page. Your screen stays as it is until you pick a look or press **Start**. It asks for no permissions. After that, it sits in your menu bar as a hazy sun. The app goes in the `Applications` folder inside your home folder.
 
 **Without git:** choose **Code > Download ZIP** on this page, unzip it, then run `bash ~/Downloads/hush-main/Install.command`. Use Terminal for this, because macOS blocks downloaded scripts that you double-click.
 
@@ -52,6 +52,7 @@ Choose how it works under **Mac > Screen brightness**:
 
 - **Match all** (the default): every screen follows your Mac's own display. It needs no permission while your Mac's own display is on.
 - **One at a time:** the brightness keys control the screen you last clicked on, or the one with the app you switched to. This needs a permission, set up below.
+- **Off:** each screen keeps its own level, and the keys work as macOS sets them. The sliders still work.
 
 ### Turn on One at a time
 

@@ -25,14 +25,14 @@ var E = (function () {
   ];
 
   var DEFAULTS = {
-    v: 1, on: true, sceneId: 'softday', look: look(BUILTIN[1].look), custom: [],
+    v: 2, welcomed: false, on: true, sceneId: 'clear', look: look(), custom: [],   // nothing changes on screen before the welcome page is done
     method: 'gamma', excluded: [],
     focus: { mode: 'off', strength: 55, size: 35 },
     auto: { on: false, sun: false, lat: 51.48, lon: 0, fade: 20,
       blocks: [{ id: 'day', scene: 'softday', at: 420 }, { id: 'evening', scene: 'evening', at: 1080 }, { id: 'night', scene: 'night', at: 1320 }] },
     rules: [], breaks: { on: false, every: 20, secs: 20 },
     gentleWake: true, pinned: false, mini: false, bright: 'mirror', keys: false, dock: true, guard: true,
-    quotes: { on: true, every: 4, size: 'm', top: false, hold: false, goal: '', done: 0, log: {}, start: 0, seen: 0, order: [], pos: 0, since: 0, own: [], hidden: [] }
+    quotes: { on: true, every: 1, size: 'm', top: false, hold: false, goal: '', done: 0, log: {}, start: 0, seen: 0, order: [], pos: 0, since: 0, own: [], hidden: [] }
   };
 
   var S, cur, from, to, t0 = 0, dur = 0, animating = false;
@@ -209,7 +209,7 @@ var E = (function () {
     var q = clone(quoteNow()), Q = S.quotes, r = { q: q, quick: cardQuick, goal: Q.goal, done: Q.done, session: Q.start ? Math.max(1, sessionMin(now)) : 0 };
     cardQuick = false; return r;
   }
-  function sendCard() { act({ op: 'card', on: S.quotes.on, size: S.quotes.size, top: S.quotes.top }); }
+  function sendCard() { act({ op: 'card', on: S.quotes.on && S.welcomed, size: S.quotes.size, top: S.quotes.top }); }
   function endSession(now) { var Q = S.quotes, h = Math.min(12, (now - Q.start) / 36e5); Q.start = 0; if (h > 1 / 60) addHours(h); cardDirty = needSave = dirty = true; }
 
   // ---------- output ----------
@@ -230,11 +230,11 @@ var E = (function () {
   }
   // Match mode: every screen follows the Mac's own display. Without one (lid closed) they simply move together.
   function follow() {
-    if (S.bright !== 'mirror') return;
+    if (S.bright !== 'mirror' || !S.welcomed) return;
     var src = null; env.screens.forEach(function (s) { if (s.kind === 'apple' && typeof s.bright === 'number' && (!src || s.builtin && !src.builtin)) src = s; });
     if (src) env.screens.forEach(function (s) { if (s !== src && typeof s.bright === 'number' && Math.abs(s.bright - src.bright) > 0.75) { s.bright = src.bright; act({ op: 'screen', key: s.key, ctl: 'bright', value: src.bright }); } });
   }
-  function sendPrefs(ask) { act({ op: 'prefs', bright: S.bright, keys: S.keys, dock: S.dock, guard: S.guard, ask: !!ask }); }
+  function sendPrefs(ask) { act({ op: 'prefs', bright: S.welcomed ? S.bright : 'off', keys: S.keys, dock: S.dock, guard: S.guard, ask: !!ask }); }
   function sendFocus() { act({ op: 'focus', mode: S.focus.mode, strength: S.focus.strength / 100, size: S.focus.size / 100 }); }
   function startBreak(now) { breakEnd = now + S.breaks.secs * 1000; workMs = 0; dirty = true; act({ op: 'break', secs: S.breaks.secs }); }
 
@@ -296,12 +296,17 @@ var E = (function () {
     method: function (a) { S.method = a.value === 'overlay' ? 'overlay' : 'gamma'; act({ op: 'restore' }); redraw(); needSave = dirty = true; },
     set: function (a) { ['gentleWake', 'pinned', 'mini'].forEach(function (k) { if (a[k] !== undefined) S[k] = !!a[k]; }); needSave = dirty = true; act({ op: 'panel', pinned: S.pinned, mini: S.mini }); },
     prefs: function (a) { ['keys', 'dock', 'guard'].forEach(function (k) { if (a[k] !== undefined) S[k] = !!a[k]; });
-      if (a.bright === 'mirror' || a.bright === 'single') S.bright = a.bright;
+      if (/^(mirror|single|off)$/.test(a.bright || '')) S.bright = a.bright;
       needSave = dirty = true; sendPrefs(a.keys === true || a.bright === 'single'); follow(); },
     screen: function (a) {   // key '*' moves every screen to the same level
-      var v = clamp(a.value, 0, 100); if (S.bright === 'mirror' && a.ctl === 'bright') a.key = '*';
+      var v = clamp(a.value, 0, 100); if (S.bright === 'mirror' && S.welcomed && a.ctl === 'bright') a.key = '*';
       env.screens.forEach(function (s) { if ((a.key === '*' || s.key === a.key) && typeof s[a.ctl] === 'number') { s[a.ctl] = v; act({ op: 'screen', key: s.key, ctl: a.ctl, value: v }); } });
       dirty = true;
+    },
+    welcome: function (a) {   // the choices made on the welcome page, applied together
+      S.welcomed = true; S.bright = a.match ? 'mirror' : S.bright === 'mirror' ? 'off' : S.bright; S.quotes.on = !!a.card; S.quotes.since = api.now();
+      if (a.scene && a.scene !== S.sceneId) C.scene({ id: a.scene });
+      needSave = dirty = cardDirty = true; sendPrefs(false); sendCard(); follow();
     },
     rescan: function () { act({ op: 'rescan' }); },
     redraw: function () { redraw(); },
@@ -349,7 +354,7 @@ var E = (function () {
       breaks: S.breaks, breakIn: S.breaks.on ? Math.max(1, Math.ceil((S.breaks.every * 60000 - workMs) / 60000)) : null,
       quotes: { on: S.quotes.on, every: S.quotes.every, size: S.quotes.size, top: S.quotes.top, hold: S.quotes.hold, goal: S.quotes.goal, done: S.quotes.done, hidden: S.quotes.hidden.length, total: allQuotes().length, t: quoteNow().t, a: quoteNow().a, pace: pace(), session: S.quotes.start ? Math.max(1, sessionMin(now)) : 0 },
       method: S.method, excluded: S.excluded, gentleWake: S.gentleWake, pinned: S.pinned, mini: S.mini,
-      screens: env.screens, bright: S.bright, keys: S.keys, dock: S.dock, guard: S.guard,
+      welcomed: S.welcomed, screens: env.screens, bright: S.bright, keys: S.keys, dock: S.dock, guard: S.guard,
       displays: env.displays, apps: env.apps, front: env.front, caps: env.caps, sys: env.sys
     };
   }
@@ -364,6 +369,10 @@ var E = (function () {
         else if (typeof d[k] === 'object') { for (var j in d[k]) if (o[k][j] !== undefined) d[k][j] = o[k][j]; }
         else d[k] = o[k];
       }
+    }
+    if (o && typeof o === 'object' && !Array.isArray(o)) {
+      if (o.welcomed === undefined) d.welcomed = true;                       // was here before the welcome page existed
+      if (!(o.v >= 2)) { if (d.quotes.every === 4) d.quotes.every = 1; d.v = 2; }   // the old default was four hours
     }
     S = d; S.look = look(S.look);
     if (!Array.isArray(S.auto.blocks) || S.auto.blocks.length !== 3) S.auto.blocks = clone(DEFAULTS.auto.blocks);

@@ -2,6 +2,7 @@ process.env.TZ = 'Europe/London';
 global.QUOTES = require('../quotes.js');
 const E = require('../engine.js'), A = require('assert'), I = E._;
 let T = new Date(2026, 11, 23, 14, 0).getTime(); E.now = () => T;
+const USED = JSON.stringify({ v: 2, welcomed: true, sceneId: 'softday', look: I.BUILTIN[1].look, quotes: { every: 4 } });   // someone already set up
 const cmd = (n, a) => E.cmd(n, a ? JSON.stringify(a) : ''), step = (ms = 33, idle = 0) => { T += ms; return JSON.parse(E.step(idle)); };
 const run = (ms, d = 100) => { let r = []; for (let i = 0; i < ms; i += d) r.push(...step(d).actions); return r; };
 const D = { list: [{ id: 1, name: 'Built-in', builtin: true }, { id: 2, name: 'Dell' }] };
@@ -18,7 +19,7 @@ console.log('curves ok', n);
 const s = I.sun(new Date(T), 51.48, 0), j = I.sun(new Date(2026, 5, 21), 51.48, 0); const f = m => (m / 60 | 0) + ':' + String(m % 60).padStart(2, '0');
 console.log('Greenwich 23 Dec', f(s.rise), f(s.set), '| 21 Jun', f(j.rise), f(j.set)); A(I.sun(new Date(T), 80, 0) === null);
 
-E.init(null); cmd('displays', D); let r = run(2500); A(r.some(a => a.op == 'gamma' && a.ids.length == 2));
+E.init(USED); cmd('displays', D); let r = run(2500); A(r.some(a => a.op == 'gamma' && a.ids.length == 2));
 cmd('scene', { id: 'relief' }); r = run(600); A(r.some(a => a.op == 'dark' && a.on)); A(r.some(a => a.op == 'save')); A.equal(I.cur().dim, 35);
 // off fades to neutral then restores
 cmd('on', { value: false }); r = run(2000); A(r.some(a => a.op == 'restore')); A.equal(I.cur().dim, 0);
@@ -49,7 +50,7 @@ for (const bad of ['{', '5', '[]', '{"look":5,"custom":3,"auto":{"blocks":1}}', 
 A(r = JSON.parse(E.step(0))); cmd('nope'); cmd('look', { warm: 'x', tint: 'zz' }); step();
 for (const b of I.BUILTIN) console.log(b.name.padEnd(12), JSON.stringify(I.stats(b.look)), I.white(I.vec(b.look)).map(x => Math.round(x * 255)).join(','));
 // quotes: hold for hours, no repeats in a cycle, survive restarts, hide, own quotes
-E.init(null); let q0 = step().card.q.id; A.equal(q0, 'karpathy');
+E.init(USED); let q0 = step().card.q.id; A.equal(q0, 'karpathy');
 let seen = new Set([q0]), cards = 0; for (let i = 0; i < 239; i++) { const c = step(60000).card; if (c) cards++; } A.equal(cards, 0);
 for (let k = 0; k < 22; k++) for (let i = 0; i < 241; i++) { const c = step(60000).card; if (c) { A(!seen.has(c.q.id), 'repeat ' + c.q.id); A.equal(c.quick, false); seen.add(c.q.id); } }
 A.equal(seen.size, 24); console.log('distinct in one cycle', seen.size);
@@ -62,10 +63,23 @@ cmd('hours', { by: -5 }); A.equal(step().card.done, 0); cmd('hours', { total: 10
 cmd('quote', { hold: true }); step(); for (let i = 0; i < 30; i++) A(!step(3600000).card);
 cmd('session'); step(); let done0 = I.state().quotes.done; for (let i = 0; i < 780; i++) step(60000); A.equal(I.state().quotes.start, 0); A(I.state().quotes.done - done0 <= 12.01);
 // a session ignores sleep and time while Hush was closed
-E.init(null); step(); cmd('session'); run(600000, 60000); step(5 * 3600000); run(600000, 60000); r = []; for (let i = 0; i < 3; i++) r.push(...step(60000).actions); const s3 = r.filter(a => a.op == 'save').pop().json; T += 8 * 3600000; E.init(s3); step(); cmd('session'); step(); A(Math.abs(I.state().quotes.done - 23 / 60) < .05, I.state().quotes.done);
+E.init(USED); step(); cmd('session'); run(600000, 60000); step(5 * 3600000); run(600000, 60000); r = []; for (let i = 0; i < 3; i++) r.push(...step(60000).actions); const s3 = r.filter(a => a.op == 'save').pop().json; T += 8 * 3600000; E.init(s3); step(); cmd('session'); step(); A(Math.abs(I.state().quotes.done - 23 / 60) < .05, I.state().quotes.done);
 for (const b of ['{"quotes":5}', '{"quotes":{"order":3,"log":null,"own":{}}}', '{"quotes":{"order":["gone"],"pos":99}}']) { E.init(b); A(step().card.q.t); }
+// first launch: nothing changes on screen until the welcome page is done
+E.init(null); cmd('displays', D); cmd('screens', { list: [{ key: 'a', kind: 'apple', builtin: true, bright: 60 }, { key: 'b', kind: 'ddc', bright: 40 }] }); r = []; let v0; for (let i = 0; i < 40; i++) { const x = step(100); r.push(...x.actions); v0 = x.view || v0; }
+A(!r.some(a => ['gamma', 'overlay', 'screen', 'dark', 'gray', 'break', 'focus'].includes(a.op) && a.mode !== 'off'), JSON.stringify(r.map(a => a.op))); A.equal(v0.welcomed, false); A.equal(v0.sceneId, 'clear');
+A.equal(r.filter(a => a.op == 'card').pop().on, false); A.equal(r.filter(a => a.op == 'prefs').pop().bright, 'off'); A.equal(v0.bright, 'mirror'); A.equal(v0.quotes.every, 1);
+cmd('scene', { id: 'evening' }); run(1500); A.equal(I.cur().warm, 38); cmd('scene', { id: 'clear' }); run(1500);            // trying a look works
+const start = (a) => { E.init(null); cmd('screens', { list: [{ key: 'a', kind: 'apple', builtin: true, bright: 60 }, { key: 'b', kind: 'ddc', bright: 40 }] }); step(); cmd('welcome', a); return step(); };
+r = start({ match: true, card: true }); A(r.view.welcomed); A.deepEqual(r.actions.filter(a => a.op == 'screen').map(a => a.key + a.value), ['b60']); A.equal(r.actions.find(a => a.op == 'card').on, true); A.equal(r.actions.find(a => a.op == 'prefs').ask, false);
+E.init(r.actions.filter(a => a.op == 'save').pop().json); A.equal(step().view.welcomed, true);
+r = start({ match: false, card: false }); A.equal(r.view.bright, 'off'); A(!r.actions.some(a => a.op == 'screen')); A.equal(r.actions.find(a => a.op == 'card').on, false);
+// updating from an older version: no welcome page, the old four hour default becomes one, a chosen time stays
+E.init(JSON.stringify({ v: 1, sceneId: 'paper', quotes: { every: 4, done: 5 } })); r = step(); A(r.view.welcomed); A.equal(r.view.quotes.every, 1); A.equal(r.view.quotes.done, 5); A.equal(r.view.sceneId, 'paper');
+E.init(JSON.stringify({ v: 1, quotes: { every: 6 } })); A.equal(step().view.quotes.every, 6); E.init(JSON.stringify({ v: 2, quotes: { every: 4 } })); A.equal(step().view.quotes.every, 4);
+for (const b of ['{', '5', '[]', 'null']) { E.init(b); A.equal(step().view.welcomed, false, b); }                             // unreadable settings count as new
 // screens and preferences
-E.init(null); r = step(); A.deepEqual(r.actions.find(a => a.op == 'prefs'), { op: 'prefs', bright: 'mirror', keys: false, dock: true, guard: true, ask: false });
+E.init(USED); r = step(); A.deepEqual(r.actions.find(a => a.op == 'prefs'), { op: 'prefs', bright: 'mirror', keys: false, dock: true, guard: true, ask: false });
 // match all: others follow the Mac's display, from keys, sliders or by itself, and small jitter is ignored
 const scr = (a, b, c) => cmd('screens', { list: [{ key: 'c', name: 'TV', kind: 'soft', bright: c }, { key: 'b', name: 'Dell', kind: 'ddc', bright: b, volume: 9 }, { key: 'a', name: 'Built-in', kind: 'apple', builtin: true, bright: a }, { key: 'w', name: 'New', kind: 'wait' }] }), acts = () => step().actions.filter(a => a.op == 'screen').map(a => a.key + a.ctl[0] + a.value);
 scr(60, 40, 100); A.deepEqual(acts(), ['cb60', 'bb60']); scr(60.5, 60, 60); A.deepEqual(acts(), []); scr(0, 60, 60); A.deepEqual(acts(), ['cb0', 'bb0']);

@@ -63,11 +63,22 @@ input[type=number]{width:74px} input[type=text]{flex:1;max-width:none;-webkit-us
 .btns{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0} .btns .btn{flex:1}
 kbd{font:500 11.5px -apple-system,system-ui;color:var(--text);background:var(--ground);border-radius:6px;padding:3px 7px;white-space:nowrap}
 .keys{display:grid;grid-template-columns:1fr auto;gap:7px 10px;padding:8px 0;align-items:center}
+#hi{position:absolute;inset:0;z-index:5;background:var(--ground);display:flex;flex-direction:column;padding:26px 20px 18px;overflow-y:auto}
+#hi h2{font:600 24px/1.2 ui-rounded,-apple-system,system-ui,sans-serif;color:var(--text);margin:0 0 6px} #hi>p{color:var(--mute);margin-bottom:16px} #hi h3{font-size:12.5px;font-weight:600;color:var(--mute);margin:0 4px 7px}
+#hi .grid{margin-bottom:16px} #hi .foot{margin-top:auto;padding-top:8px} #hi .btn.main{width:100%;padding:11px;font-size:14px} #hi .foot .note{text-align:center;margin-top:9px}
 body.mini nav,body.mini main{display:none} body.mini #sky{height:104px} body.mini #strip{display:flex}
 #strip{display:none;gap:6px;padding:10px 12px 0} #strip button{flex:1;min-width:0;padding:7px 2px 6px;border-radius:11px;background:var(--raise);font-size:10.5px;color:var(--mute);display:grid;justify-items:center;gap:5px;border:1.5px solid transparent}
 #strip button{white-space:nowrap;overflow:hidden}#strip button i{filter:brightness(.88);width:22px;height:22px;border-radius:50%} #strip [aria-pressed=true]{border-color:var(--sun);color:var(--text)}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 </style></head><body>
+<div id="hi" hidden role="dialog" aria-labelledby="hiT">
+  <h2 id="hiT">Welcome to Hush</h2><p id="hiP"></p>
+  <h3>Pick a look. Your screen shows it as you choose</h3><div class="grid" id="hiS"></div>
+  <div class="card"><div class="row" id="hiMr"><label for="hiM">Match the brightness of all screens<small>Other monitors follow your Mac&#8217;s own display</small></label><input type="checkbox" class="sw" id="hiM"></div>
+  <div class="row"><label for="hiC">Show the quote card<small>On the desktop, behind your windows</small></label><input type="checkbox" class="sw" id="hiC"></div>
+  <div class="row" id="hiLr"><label for="hiL">Open Hush at login</label><input type="checkbox" class="sw" id="hiL"></div></div>
+  <div class="foot"><button class="btn main" id="hiGo">Start</button><p class="note">No permissions needed. You can change all of this later.<br>Too dark? Press ⌃⌥⌘ O.</p></div>
+</div>
 <header>
   <h1>Hush<small id="status"></small></h1>
   <button class="ic" id="bMini" aria-label="Mini widget" title="Mini widget"><svg viewBox="0 0 20 20"><rect x="3" y="5" width="14" height="10" rx="2.5"/><path d="M6 11.500h8"/></svg></button>
@@ -138,7 +149,7 @@ body.mini nav,body.mini main{display:none} body.mini #sky{height:104px} body.min
   <h2>Pause</h2><div class="btns" style="margin-top:0"><button class="btn" data-c="pause" data-a='{"min":15}'>15 min</button><button class="btn" data-c="pause" data-a='{"min":60}'>1 hour</button><button class="btn" data-c="displaySettings">Display settings</button></div>
   <h2>Shortcuts</h2><div class="card"><div class="keys" id="keys"></div><p class="note" style="padding-bottom:8px">You can also scroll over the menu bar icon to dim.</p></div>
   <h2>Filter method</h2><div class="card"><div class="seg" id="method"></div><p class="note" style="padding:2px 0 8px">Use Overlay only if warmth or dimming has no effect with Precise. It is less exact and shows in screenshots.</p></div>
-  <div class="btns"><button class="btn" data-c="quit">Quit Hush</button></div>
+  <div class="btns"><button class="btn" id="hiAgain">Welcome page</button><button class="btn" data-c="quit">Quit Hush</button></div>
 </section>
 </main>
 <script>
@@ -212,7 +223,7 @@ $('tints').onclick=function(e){var b=e.target.closest('button');if(b)send('look'
 var FM={off:['Off','Dims everything except where you are looking.'],band:['Ruler','A clear strip follows the pointer. Good for reading line by line.'],spot:['Spotlight','A soft circle of light follows the pointer.'],window:['Window','Only the window you are using stays bright.']};
 function seg(el,map,cb){el.innerHTML=Object.keys(map).map(function(k){return'<button data-k="'+k+'">'+(map[k][0])+'</button>'}).join('');el.onclick=function(e){if(e.target.dataset.k)cb(e.target.dataset.k)}}
 function segSet(el,v){el.querySelectorAll('button').forEach(function(b){b.setAttribute('aria-pressed',b.dataset.k===v)})}
-seg($('fmode'),FM,function(k){send('focus',{mode:k})});seg($('bmode'),{mirror:['Match all'],single:['One at a time']},function(k){send('prefs',{bright:k})});seg($('method'),{gamma:['Precise'],overlay:['Overlay']},function(k){send('method',{value:k})});
+seg($('fmode'),FM,function(k){send('focus',{mode:k})});seg($('bmode'),{mirror:['Match all'],single:['One at a time'],off:['Off']},function(k){send('prefs',{bright:k})});seg($('method'),{gamma:['Precise'],overlay:['Overlay']},function(k){send('method',{value:k})});
 $('keys').innerHTML=[['Relief scene','R'],['Filter on or off','O'],['Dimmer, brighter','↓ ↑'],['Cooler, warmer','← →'],['Next focus mode','F'],['Rest my eyes','B'],['Open Hush','H'],['Next quote','N']].map(function(k){return'<span>'+k[0]+'</span><kbd>⌃⌥⌘ '+k[1]+'</kbd>'}).join('');
 
 seg($('qSize'),{s:['Small'],m:['Medium'],l:['Large']},function(k){send('quote',{size:k})});
@@ -256,9 +267,24 @@ sky.onpointerdown=function(e){held='sky';sky.setPointerCapture(e.pointerId);drag
 sky.onpointermove=function(e){if(held==='sky')drag(e)};
 sky.onkeydown=function(e){var k={ArrowLeft:['warm',-4],ArrowRight:['warm',4],ArrowUp:['dim',-4],ArrowDown:['dim',4]}[e.key];if(k){e.preventDefault();send('nudge',{key:k[0],by:k[1]})}};
 
+/* welcome page: shown once, or again from the Mac tab */
+var hiOpen=false,hiSet=false,HI=['clear','softday','paper','evening'];
+$('hiAgain').onclick=function(){hiOpen=true;hiSet=false;ui(V)};
+$('hiS').onclick=function(e){var b=e.target.closest('[data-id]');if(b)send('scene',{id:b.dataset.id})};
+$('hiGo').onclick=function(){
+  if(('login'in V.sys)&&!!V.sys.login!==$('hiL').checked)send('system',{key:'login',value:$('hiL').checked?1:0});
+  hiOpen=false;send('welcome',{match:$('hiM').checked,card:$('hiC').checked});if(V.mini)send('set',{mini:false});
+};
+function welcome(v){
+  var show=!v.welcomed||hiOpen;$('hi').hidden=!show;if(!show){hiSet=false;return}
+  if(!hiSet){hiSet=true;$('hiM').checked=v.bright==='mirror';$('hiC').checked=v.quotes.on;$('hiL').checked=!!v.sys.login}   // only once, so choices are not overwritten
+  $('hiP').textContent=v.welcomed?'Change what you chose when you started.':'Nothing on your screen has changed yet. Choose how to begin.';
+  $('hiMr').hidden=v.screens.length<2;$('hiLr').hidden=!('login'in v.sys);
+  $('hiS').innerHTML=v.scenes.filter(function(s){return HI.indexOf(s.id)>=0}).map(function(s){return'<button class="scene" data-id="'+s.id+'" aria-pressed="'+(s.id===v.sceneId)+'"><i style="background:'+s.swatch+'"></i><b>'+esc(s.name)+'</b><span>'+esc(s.hint)+'</span></button>'}).join('');
+}
 function opts(sel){return V.scenes.map(function(s){return'<option value="'+esc(s.id)+'"'+(s.id===sel?' selected':'')+'>'+esc(s.name)+'</option>'}).join('')}
 function ui(v){
-  V=v;var L=v.look,name=(v.scenes.filter(function(s){return s.id===v.sceneId})[0]||{}).name;
+  V=v;welcome(v);var L=v.look,name=(v.scenes.filter(function(s){return s.id===v.sceneId})[0]||{}).name;
   document.body.className=(v.on?'':'off ')+(v.mini?'mini':'');
   $('status').textContent=v.paused?'Paused, back in '+v.paused+' min':!v.on?'Filter is off':(name||'Custom')+(v.ruleHit&&v.front?' for '+v.front.name:'');
   [['bOn',v.on],['bPin',v.pinned],['bMini',v.mini]].forEach(function(x){$(x[0]).setAttribute('aria-pressed',!!x[1])});
@@ -285,7 +311,7 @@ function ui(v){
   $('qSess').textContent=Q.session?'Stop, '+Q.session+' min':'Start timer';$('qOn').checked=Q.on;$('qHold').checked=Q.hold;$('qTop').checked=Q.top;$('qNow').textContent='Now: '+(Q.a||Q.t);SL.qev.set(Q.every);segSet($('qSize'),Q.size);$('qRes').hidden=!Q.hidden;
   $('wake').checked=v.gentleWake;segSet($('method'),v.method);
   drawScreens(v.screens,v.bright);segSet($('bmode'),v.bright);
-  $('bnote').textContent=v.bright==='mirror'?'Every screen follows your Mac\u2019s own display, whether you use the keys, a slider or automatic brightness.':'The keys control the screen you last clicked on, or the one with the app you switched to.';
+  $('bnote').textContent=v.bright==='mirror'?'Every screen follows your Mac\u2019s own display, whether you use the keys, a slider or automatic brightness.':v.bright==='single'?'The keys control the screen you last clicked on, or the one with the app you switched to.':'Each screen keeps its own level. The keys work as macOS sets them, and the sliders below still work.';
   $('acc').hidden=!(v.sys.keysWanted&&!v.sys.keysOk);
   $('pKeys').checked=v.keys;$('pDock').checked=v.dock;$('pGuard').checked=v.guard;
   var quiet=Date.now()-sysAt<1500;
