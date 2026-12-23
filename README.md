@@ -61,3 +61,7 @@ Hush makes no network requests. Settings stay in `~/Library/Application Support/
 - Night Shift, True Tone, backlight, dark mode and greyscale use private macOS APIs, so Hush cannot go on the App Store and a macOS update may hide some controls.
 - Hush is not a medical device.
 - Embedded fonts keep their own licences: see `licenses/FONTS.txt`. Quotes belong to their authors.
+
+## Author
+
+Made by **Uzair Khan**, a Computer Networks Engineering student. Connect with me on [LinkedIn](https://www.linkedin.com/in/uzair-khan-2655a2386/).
