@@ -65,3 +65,5 @@ Hush makes no network requests. Settings stay in `~/Library/Application Support/
 ## Author
 
 Made by **Uzair Khan**, a Computer Networks Engineering student. Connect with me on [LinkedIn](https://www.linkedin.com/in/uzair-khan-2655a2386/).
+
+Built with the help of [Claude](https://claude.ai), Anthropic's AI assistant.
