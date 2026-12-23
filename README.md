@@ -121,6 +121,27 @@ Hold ⌃⌥⌘ and press:
 
 Run the tests with `node tests/engine.test.js` and `cc tests/ddc_test.c -o /tmp/ddc_test && /tmp/ddc_test`.
 
+## Permissions
+
+**Hush needs no permissions by default.** One optional permission lets it handle the brightness and volume keys.
+
+| Feature | Permission |
+| --- | --- |
+| Warmth, dimming, scenes, tints, focus modes, eye breaks | None |
+| Quote card and hours tracker | None |
+| **Match all**, while your Mac's own display is on | None |
+| Brightness, contrast and volume sliders for monitors | None |
+| Night Shift, dark mode and the ⌃⌥⌘ shortcuts | None |
+| **One at a time** | System & App Protection Override |
+| **Volume keys work on monitor speakers** | System & App Protection Override |
+| Brightness keys in **Match all** with the MacBook lid closed | System & App Protection Override |
+
+On older macOS versions this permission is called **Accessibility**. [How to turn it on, and off again](#turn-on-one-at-a-time).
+
+**Why it is so broad:** Hush has to catch a brightness key before macOS acts on it, and macOS puts that in the same group as reading your files, photos and typing. Hush does not use the rest.
+
+**What Hush can see without any permission:** where you click, which app is in front, and the position and size of open windows. It uses this to keep off your widgets and pick the right screen. It does not read window titles or contents.
+
 ## Privacy
 
 Hush makes no network requests. Settings stay in `~/Library/Application Support/Hush/settings.json`, outside this repo.
