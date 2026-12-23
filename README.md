@@ -40,21 +40,55 @@ Hush opens by itself and sits in your menu bar as a hazy sun. The app goes in th
 - Click the menu bar icon and pick a scene. If the screen ever gets too dark, press ⌃⌥⌘O.
 - To follow sunrise and sunset, turn it on under **Auto** and enter your latitude and longitude. The default is Greenwich, London.
 - To start Hush with your Mac, turn on **Open Hush at login** under **Mac** (macOS 13 or later).
-
-- With more than one screen, choose under **Mac**: **Match all** (the default) makes every screen follow your Mac's own display. **One at a time** points the brightness keys at the screen you last clicked on, or the one with the app you switched to. That mode needs permission under Accessibility, and macOS asks again after an update.
+- With more than one screen, see [brightness on several screens](#brightness-on-several-screens).
 
 **Update:** in the `hush` folder, run `git pull` and then `bash Install.command`. Your settings are kept.
 
 **Uninstall:** run `bash Uninstall.command`. This also deletes your settings and logged hours.
 
+## Brightness on several screens
+
+Choose how it works under **Mac > Screen brightness**:
+
+- **Match all** (the default): every screen follows your Mac's own display. It needs no permission while your Mac's own display is on.
+- **One at a time:** the brightness keys control the screen you last clicked on, or the one with the app you switched to. This needs a permission, set up below.
+
+### Turn on One at a time
+
+> **Know what you are allowing.** macOS gives this as one very broad permission, which covers your files, messages, photos and everything you type. Hush uses it only to catch the brightness and volume keys. It stores no key presses and makes no network requests, and you can check that in [`main.m`](main.m). If you are not comfortable with it, stay on **Match all**.
+
+These steps are for macOS 27.
+
+**1. In Hush, open the Mac tab.** Choose **One at a time** (1), then press **Allow Hush to use the keys** (2). System Settings opens.
+
+<img src="docs/keys-1.png" width="460" alt="Hush, Mac tab: One at a time, then the Allow Hush to use the keys button">
+
+**2. Press + (1) and choose Hush (2).** If Hush is not in the list, press **Choose App** and pick it from the `Applications` folder inside your home folder.
+
+<img src="docs/keys-2.png" width="560" alt="System and App Protection Override in System Settings: the plus button, then Hush">
+
+**3. Press Override System Protections.** The other choice, **Choose Apps**, has not been tested with Hush.
+
+<img src="docs/keys-3.png" width="560" alt="The Override System Protections button at the bottom left">
+
+**4. Read each item and press OK beside all five (1).** Then press **Allow System & App Protection Override** (2).
+
+<img src="docs/keys-4.png" width="460" alt="Five OK buttons, then Allow System and App Protection Override at the bottom left">
+
+**5. Go back to Hush.** Within about 10 seconds the **Allow** button disappears, and the keys work on the screen you click.
+
+- **After an update:** macOS asks again when Hush has changed, so repeat these steps.
+- **To take the permission back:** select Hush in the same list and press **−**.
+- **On older macOS versions:** turn on Hush in **System Settings > Privacy & Security > Accessibility** instead.
+
 ## Tested screens
 
-| Screen | Colour filter and quote card | Brightness, contrast, volume |
+| Screen | Colour filter and quote card | Brightness |
 | --- | --- | --- |
 | MacBook Air (Apple silicon) built-in, 1470×956 | Works | Set by macOS |
-| External monitor, 2560×1440 | Works | New, not confirmed yet |
+| External monitor, 2560×1440 | Works | Works |
 
-External control uses DDC/CI, which must be on in the monitor's own menu. It does not work through DisplayLink docks, on most TVs, on Intel Macs or on some built-in HDMI ports. Hush then dims the picture instead.
+Contrast and volume on external monitors are new and not confirmed yet. External control uses DDC/CI, which must be on in the monitor's own menu. It does not work through DisplayLink docks, on most TVs, on Intel Macs or on some built-in HDMI ports. Hush then dims the picture instead.
 
 If Hush misbehaves on your screen, or alongside another app, please [let me know](#feedback). Reports that a screen works are just as useful. Run only one brightness app at a time, as MonitorControl, Lunar or BetterDisplay can fight with Hush over the same monitor.
 
