@@ -17,13 +17,31 @@ A macOS menu bar app for light-sensitive eyes, with a desktop card of quotes tha
 
 ## Install
 
-Needs macOS 12 or later and Apple's Command Line Tools (`xcode-select --install`).
+You need macOS 12 or later. Hush is made and used on macOS 27 with Apple silicon. Other versions and Intel Macs should work but are untested, so please [tell me](#feedback) how it goes.
 
-```
-bash Install.command
-```
+1. Open **Terminal** and install Apple's free Command Line Tools. Skip this if you already have them.
+   ```
+   xcode-select --install
+   ```
+2. Download Hush and build it on your Mac:
+   ```
+   git clone https://github.com/Sypher12233/hush.git
+   cd hush
+   bash Install.command
+   ```
 
-This builds the app on your Mac and puts it in `~/Applications`. `Uninstall.command` removes it.
+Hush opens by itself and sits in your menu bar as a hazy sun. The app goes in the `Applications` folder inside your home folder.
+
+**Without git:** choose **Code > Download ZIP** on this page, unzip it, then run `bash ~/Downloads/hush-main/Install.command`. Use Terminal for this, because macOS blocks downloaded scripts that you double-click.
+
+**Good first steps**
+- Click the menu bar icon and pick a scene. If the screen ever gets too dark, press ⌃⌥⌘O.
+- To follow sunrise and sunset, turn it on under **Auto** and enter your latitude and longitude. The default is Greenwich, London.
+- To start Hush with your Mac, turn on **Open Hush at login** under **Mac** (macOS 13 or later).
+
+**Update:** in the `hush` folder, run `git pull` and then `bash Install.command`. Your settings are kept.
+
+**Uninstall:** run `bash Uninstall.command`. This also deletes your settings and logged hours.
 
 ## Shortcuts
 
@@ -60,7 +78,19 @@ Hush makes no network requests. Settings stay in `~/Library/Application Support/
 
 - Night Shift, True Tone, backlight, dark mode and greyscale use private macOS APIs, so Hush cannot go on the App Store and a macOS update may hide some controls.
 - Hush is not a medical device.
-- Embedded fonts keep their own licences: see `licenses/FONTS.txt`. Quotes belong to their authors.
+
+## Feedback
+
+I would love to hear what works, what doesn't and what you would like added.
+
+- **Bugs, ideas and quotes:** [open a request here](https://github.com/Sypher12233/hush/issues/new/choose)
+- **Anything else:** message me on [LinkedIn](https://www.linkedin.com/in/uzair-khan-2655a2386/)
+
+Pull requests are welcome too.
+
+## Licence
+
+The code is under the [MIT licence](LICENSE), so you can use, change and share it. The fonts inside `card.html` keep their own licences, listed in [`licenses/FONTS.txt`](licenses/FONTS.txt). Quotes belong to their authors.
 
 ## Author
 

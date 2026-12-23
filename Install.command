@@ -4,7 +4,7 @@ cd "$(dirname "$0")" || exit 1
 echo "Installing Hush"
 if ! xcrun --find clang >/dev/null 2>&1; then
   echo "Apple's free Command Line Tools are needed. A window will open: click Install."
-  echo "When it finishes, open this file again."
+  echo "When it finishes, run this again."
   xcode-select --install 2>/dev/null
   read -r -p "Press Return to close. "; exit 1
 fi
@@ -21,5 +21,10 @@ fi
 cp Info.plist "$TMP/Contents/"; cp engine.js quotes.js ui.html card.html Hush.icns "$TMP/Contents/Resources/"
 codesign --force --sign - "$TMP" >> "$LOG" 2>&1
 pgrep -xq Hush && { open 'hush://quit'; sleep 3; pkill -x Hush; }
-rm -rf "$APP"; mv "$TMP" "$APP" && open "$APP" && echo "installed OK" >> "$LOG"
-echo "Done. Hush is in your menu bar (the hazy sun)."
+rm -rf "$APP"
+if mv "$TMP" "$APP" && open "$APP"; then
+  echo "installed OK" >> "$LOG"
+  echo "Done. Hush is in your menu bar (the hazy sun)."
+else
+  echo "Hush was built but could not be opened from $APP"; exit 1
+fi
