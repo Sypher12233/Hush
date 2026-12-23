@@ -71,6 +71,12 @@ let f1 = fit({ v: air, w: 441, h: 276, avoid: W }); W.forEach(a => A(!hit(f1, a)
 A.deepEqual(fit({ v: air, w: 441, h: 276 }), [21, 599, 441, 276]);            // free spot is left alone
 f1 = fit({ v: [0, 0, 700, 500], w: 441, h: 276, avoid: [[0, 0, 340, 500]] }); A(f1[2] < 441 && f1[0] >= 352, f1);   // shrinks to fit
 A.equal(fit({ v: [0, 0, 700, 500], w: 441, h: 276, avoid: [[0, 0, 700, 500]] })[2], 441);                          // no room: stays put
+// a drop wins: something invisible along the top no longer pushes the card down, on this or any later check
+const strip = [0, 780, 1100, 95], top1 = { v: air, w: 441, h: 276, spot: [0, 1] };
+A(fit({ ...top1, avoid: [strip] })[1] < 624);                                                   // the reported bug
+const tch = JSON.parse(E.touching(JSON.stringify({ r: fit(top1), avoid: [strip, ...W, [1200, 20, 170, 170]] }))); A.deepEqual(tch, [strip, ...W]);
+A.deepEqual(fit({ ...top1, avoid: [strip, ...W], allow: tch }), [0, 624, 441, 276]);
+A(!hit(fit({ ...top1, avoid: [strip, [10, 500, 300, 170]], allow: tch }), [10, 500, 300, 170]));   // a widget added later still counts
 let rs = 7, rnd = n => (rs = rs * 16807 % 2147483647) % n, clear = 0;
 for (let i = 0; i < 4000; i++) {
   const v = [rnd(3000) - 1500, rnd(1500) - 700, 1200 + rnd(2400), 700 + rnd(1300)], w = 320 + rnd(500), av = []; for (let k = rnd(9); k--;) av.push([v[0] + rnd(v[2]) - 80, v[1] + rnd(v[3]) - 80, 160 + rnd(200), 160 + rnd(200)]);

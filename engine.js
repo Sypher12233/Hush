@@ -395,12 +395,18 @@ var E = (function () {
     acts = []; return JSON.stringify(r);
   };
 
+  function same(a, b) { return a.every(function (n, i) { return Math.abs(n - b[i]) <= 6; }); }
+  // What a window was knowingly dropped on (or right beside). Those stop pushing it away: a drop always wins.
+  api.touching = function (json) {
+    var q = JSON.parse(json), r = q.r, G = 12;
+    return JSON.stringify(q.avoid.filter(function (a) { return r[0] < a[0] + a[2] + G && r[0] + r[2] + G > a[0] && r[1] < a[1] + a[3] + G && r[1] + r[3] + G > a[1]; }));
+  };
   // Nearest free place for a window. All rectangles are [x, y, w, h]; spot is a fraction of the free space.
   // It moves aside first and only shrinks when there is no room. With no room at all it stays at the chosen spot.
   api.fit = function (json) {
     var q = JSON.parse(json), v = q.v, G = 12, w = Math.min(q.w, v[2]), h = q.h * w / q.w, first = null;
     if (h > v[3]) { w *= v[3] / h; h = v[3]; }
-    var A = q.avoid.filter(function (a) { return a[0] < v[0] + v[2] && a[0] + a[2] > v[0] && a[1] < v[1] + v[3] && a[1] + a[3] > v[1]; });
+    var A = q.avoid.filter(function (a) { return !(q.allow || []).some(function (b) { return same(a, b); }); }).filter(function (a) { return a[0] < v[0] + v[2] && a[0] + a[2] > v[0] && a[1] < v[1] + v[3] && a[1] + a[3] > v[1]; });
     function inside(x, y) { return x >= v[0] - 0.5 && y >= v[1] - 0.5 && x + w <= v[0] + v[2] + 0.5 && y + h <= v[1] + v[3] + 0.5; }
     function free(x, y) { return A.every(function (a) { return x + w + G <= a[0] + 0.5 || x >= a[0] + a[2] + G - 0.5 || y + h + G <= a[1] + 0.5 || y >= a[1] + a[3] + G - 0.5; }); }
     for (;;) {

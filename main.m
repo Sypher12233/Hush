@@ -679,7 +679,10 @@ static OSStatus HotKey(EventHandlerCallRef next, EventRef ev, void *ctx);
     d[[self keyOf:s]] = @[@(MAX(0, MIN(1, fx))), @(MAX(0, MIN(1, fy)))];
     [u setObject:d forKey:key]; [u setObject:[self keyOf:s] forKey:[@"home." stringByAppendingString:kind]];
 }
-- (void)rememberSpot:(NSWindow *)w { [self saveSpot:w.frame kind:[self kindOf:w] on:w.screen ?: [NSScreen mainScreen]]; }
+- (void)rememberSpot:(NSWindow *)w {
+    NSScreen *s = w.screen ?: [NSScreen mainScreen];
+    [self saveSpot:w.frame kind:[self kindOf:w] on:s]; [self allowUnder:w on:s];
+}
 - (void)adoptOldSpot {   // version 1.0 kept one top left corner for all displays
     NSUserDefaults *u = [NSUserDefaults standardUserDefaults]; NSString *old = [u stringForKey:@"cardSpot"]; if (!old) return;
     NSPoint p = NSPointFromString(old);
@@ -696,33 +699,55 @@ static OSStatus HotKey(EventHandlerCallRef next, EventRef ev, void *ctx);
         CGRect r;
         if ([w[(__bridge NSString *)kCGWindowLayer] intValue] >= 0 || [w[(__bridge NSString *)kCGWindowOwnerPID] intValue] == mine) continue;
         if (!CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)w[(__bridge NSString *)kCGWindowBounds], &r) || r.size.width < 60 || r.size.height < 60) continue;
+        if (w[(__bridge NSString *)kCGWindowAlpha] && [w[(__bridge NSString *)kCGWindowAlpha] doubleValue] < 0.05) continue;
+        NSString *app = [[NSRunningApplication runningApplicationWithProcessIdentifier:[w[(__bridge NSString *)kCGWindowOwnerPID] intValue]] bundleIdentifier];
+        if ([@[@"com.apple.finder", @"com.apple.dock", @"com.apple.WindowManager", @"com.apple.wallpaper.agent", @"com.apple.controlcenter", @"com.apple.systemuiserver"] containsObject:app ?: @""]) continue;   // desktop, Stage Manager and menu bar helpers
         NSRect a = NSMakeRect(r.origin.x, top - r.origin.y - r.size.height, r.size.width, r.size.height); BOOL backdrop = NO;
-        for (NSScreen *s in [NSScreen screens]) if (a.size.width > s.frame.size.width * 0.8 && a.size.height > s.frame.size.height * 0.5) backdrop = YES;   // wallpaper, desktop icons
+        for (NSScreen *s in [NSScreen screens]) if (NSIntersectsRect(a, s.frame) && (a.size.width > s.frame.size.width * 0.8 || a.size.height > s.frame.size.height * 0.8)) backdrop = YES;   // wallpaper or an invisible strip, no widget is this big
         if (!backdrop) [out addObject:@[@(a.origin.x), @(a.origin.y), @(a.size.width), @(a.size.height)]];
     }
     return out;
 }
 - (NSRect)fit:(NSSize)z min:(double)minW window:(NSWindow *)w on:(NSScreen *)s avoid:(NSArray *)avoid {
     NSRect v = s.visibleFrame; NSArray *spot = [self spotFor:w on:s];
-    NSDictionary *q = @{ @"v": @[@(v.origin.x), @(v.origin.y), @(v.size.width), @(v.size.height)], @"w": @(z.width), @"h": @(z.height), @"min": @(minW), @"spot": spot ?: (w == panel ? @[@0.98, @0.98] : @[@0.02, @0.96]), @"avoid": avoid };
+    NSDictionary *q = @{ @"v": @[@(v.origin.x), @(v.origin.y), @(v.size.width), @(v.size.height)], @"w": @(z.width), @"h": @(z.height), @"min": @(minW), @"spot": spot ?: (w == panel ? @[@0.98, @0.98] : @[@0.02, @0.96]), @"avoid": avoid, @"allow": [self allowedFor:w on:s] };
     NSString *out = [[js[@"E"][@"fit"] callWithArguments:@[JSONText(q)]] toString];
     NSArray *a = [NSJSONSerialization JSONObjectWithData:[out dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
     if (![a isKindOfClass:[NSArray class]] || a.count != 4) return NSMakeRect(v.origin.x + 12, NSMaxY(v) - z.height - 12, z.width, z.height);
     return NSMakeRect([a[0] doubleValue], [a[1] doubleValue], [a[2] doubleValue], [a[3] doubleValue]);
 }
+- (NSArray *)widgetsAnd:(NSWindow *)w {   // the pinned panel also keeps off the quote card
+    NSArray *a = [self widgetFrames]; NSRect c = cardWin.frame;
+    return w == panel && cardWin.visible && !cardBig ? [a arrayByAddingObject:@[@(c.origin.x), @(c.origin.y), @(c.size.width), @(c.size.height)]] : a;
+}
+// Things you dropped the window on, kept per display and relative to it
+- (NSArray *)allowedFor:(NSWindow *)w on:(NSScreen *)s {
+    NSArray *a = [[[NSUserDefaults standardUserDefaults] dictionaryForKey:[@"allow." stringByAppendingString:[self kindOf:w]]] objectForKey:[self keyOf:s]];
+    NSMutableArray *out = [NSMutableArray array];
+    for (NSArray *r in a) if (r.count == 4) [out addObject:@[@([r[0] doubleValue] + s.frame.origin.x), @([r[1] doubleValue] + s.frame.origin.y), r[2], r[3]]];
+    return out;
+}
+- (void)allowUnder:(NSWindow *)w on:(NSScreen *)s {
+    NSSize z = w == panel ? [self panelSizeOn:s] : [self cardSizeOn:s];
+    NSRect f = [self fit:z min:z.width window:w on:s avoid:@[]];   // exactly where the drop asks for, at this screen's size
+    NSString *out = [[js[@"E"][@"touching"] callWithArguments:@[JSONText(@{ @"r": @[@(f.origin.x), @(f.origin.y), @(f.size.width), @(f.size.height)], @"avoid": [self widgetsAnd:w] })]] toString];
+    NSArray *hits = [NSJSONSerialization JSONObjectWithData:[out dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil]; NSMutableArray *rel = [NSMutableArray array];
+    if ([hits isKindOfClass:[NSArray class]]) for (NSArray *r in hits) [rel addObject:@[@([r[0] doubleValue] - s.frame.origin.x), @([r[1] doubleValue] - s.frame.origin.y), r[2], r[3]]];
+    NSUserDefaults *u = [NSUserDefaults standardUserDefaults]; NSString *key = [@"allow." stringByAppendingString:[self kindOf:w]];
+    NSMutableDictionary *d = [NSMutableDictionary dictionaryWithDictionary:[u dictionaryForKey:key] ?: @{}];
+    d[[self keyOf:s]] = rel; [u setObject:d forKey:key];
+}
 - (void)move:(NSWindow *)w to:(NSRect)r { if (NSEqualRects(w.frame, r)) return; moving = YES; [w setFrame:r display:YES]; moving = NO; }
 - (void)placeCard {
     if (!cardWin || cardBig || dragged) return;
     NSScreen *s = [self homeFor:cardWin];
-    [self move:cardWin to:[self fit:[self cardSizeOn:s] min:280 window:cardWin on:s avoid:[self widgetFrames]]];
+    [self move:cardWin to:[self fit:[self cardSizeOn:s] min:280 window:cardWin on:s avoid:[self widgetsAnd:cardWin]]];
 }
 - (void)placePanel {
     if (!panel || !pinned || dragged) return;
     NSScreen *s = [self homeFor:panel]; [self layoutPanelOn:s];
-    NSMutableArray *avoid = [NSMutableArray arrayWithArray:[self widgetFrames]];
-    NSRect c = cardWin.frame; if (cardWin.visible && !cardBig) [avoid addObject:@[@(c.origin.x), @(c.origin.y), @(c.size.width), @(c.size.height)]];
     NSSize z = [self panelSizeOn:s];
-    [self move:panel to:[self fit:z min:z.width window:panel on:s avoid:avoid]];
+    [self move:panel to:[self fit:z min:z.width window:panel on:s avoid:[self widgetsAnd:panel]]];
 }
 - (void)placeAll { if (cardWin.visible) [self placeCard]; if (panel.visible && pinned) [self placePanel]; }
 
@@ -731,7 +756,7 @@ static OSStatus HotKey(EventHandlerCallRef next, EventRef ev, void *ctx);
     if ([NSEvent pressedMouseButtons] & 1) { [self performSelector:@selector(dropped) withObject:nil afterDelay:0.1]; return; }
     HushPanel *w = dragged; dragged = nil; if (!w) return;
     if ((w == panel && !pinned) || (w == cardWin && cardBig) || NSEqualPoints(w.frame.origin, dragFrom)) return;   // a click is not a move
-    [self rememberSpot:w]; [self placeAll];   // resize for this screen and step off any widget it was dropped on
+    [self rememberSpot:w]; [self placeAll];   // resize for this screen; it stays exactly where you put it
 }
 - (void)windowDidMove:(NSNotification *)n {   // moved by macOS, not by you or us: put it back once things settle
     if (moving || dragged || cardBig || (n.object == panel && !pinned)) return;
