@@ -77,13 +77,12 @@ A(fit({ ...top1, avoid: [strip] })[1] < 624);                                   
 const tch = JSON.parse(E.touching(JSON.stringify({ r: fit(top1), avoid: [strip, ...W, [1200, 20, 170, 170]] }))); A.deepEqual(tch, [strip, ...W]);
 A.deepEqual(fit({ ...top1, avoid: [strip, ...W], allow: tch }), [0, 624, 441, 276]);
 A(!hit(fit({ ...top1, avoid: [strip, [10, 500, 300, 170]], allow: tch }), [10, 500, 300, 170]));   // a widget added later still counts
-// letting go: off the widget at once, stays when dropped there twice, and a free drop is never touched
+// letting go: always off the widget, however often it is dropped there. Only Option (force) leaves it on one
 const drop = q => JSON.parse(E.drop(JSON.stringify({ v: air, w: 441, h: 276, min: 280, ...q })));
-let d1 = drop({ spot: [.1, .9], avoid: W, last: null }); W.forEach(a => A(!hit(d1.to, a))); A(d1.refused); A.deepEqual(d1.allow, []);
-let d2 = drop({ spot: [.11, .9], avoid: W, last: d1.refused }); A.equal(d2.refused, null); A(d2.allow.length); A.deepEqual(d2.to, fit({ v: air, w: 441, h: 276, spot: [.11, .9] }));
+for (let x = 0; x <= 100; x += 2) for (let y = 0; y <= 100; y += 2) for (let k = 0; k < 2; k++) { const d = drop({ spot: [x / 100, y / 100], avoid: W, allow: W }); W.forEach(a => A(!hit(d.to, a))); A.deepEqual(d.allow, []); }
+let d2 = drop({ spot: [.11, .9], avoid: W, force: true }); A(d2.allow.length); A.deepEqual(d2.to, fit({ v: air, w: 441, h: 276, spot: [.11, .9] }));
 A.deepEqual(fit({ v: air, w: 441, h: 276, spot: [.11, .9], avoid: W, allow: d2.allow }), d2.to);                 // and later checks leave it
-A(drop({ spot: [.9, .1], avoid: [[1200, 20, 170, 170]], last: d1.refused }).refused);                            // a different place is not a second drop
-d1 = drop({ spot: [1, 1], avoid: W, last: null }); A.deepEqual([d1.to, d1.refused], [[1029, 624, 441, 276], null]);
+A.deepEqual(drop({ spot: [1, 1], avoid: W }).to, [1029, 624, 441, 276]);                                         // a free drop is not touched
 let rs = 7, rnd = n => (rs = rs * 16807 % 2147483647) % n, clear = 0;
 for (let i = 0; i < 4000; i++) {
   const v = [rnd(3000) - 1500, rnd(1500) - 700, 1200 + rnd(2400), 700 + rnd(1300)], w = 320 + rnd(500), av = []; for (let k = rnd(9); k--;) av.push([v[0] + rnd(v[2]) - 80, v[1] + rnd(v[3]) - 80, 160 + rnd(200), 160 + rnd(200)]);

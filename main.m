@@ -203,7 +203,6 @@ static OSStatus HotKey(EventHandlerCallRef next, EventRef ev, void *ctx);
     HushPanel *cardWin;                                 // the quote card
     BOOL cardReady, cardTop, cardBig, moving; NSString *cardSize;
     HushPanel *dragged;                                 // the window you are dragging right now
-    NSArray *refused; NSTimeInterval refusedAt;         // where the last drop was pushed away from
     NSTimer *placeTimer; HushDrag *panelDrag;
     NSTimer *ticker, *focusTimer, *sysTimer, *restTimer;
     NSMutableDictionary *baseTables;                    // display id -> the calibration that was there before Hush
@@ -699,7 +698,7 @@ static OSStatus HotKey(EventHandlerCallRef next, EventRef ev, void *ctx);
 }
 - (void)rememberSpot:(NSWindow *)w {
     NSScreen *s = w.screen ?: [NSScreen mainScreen];
-    [self saveSpot:w.frame kind:[self kindOf:w] on:s]; [self allow:[self parse:@"touching" with:@{ @"r": [self list:w.frame], @"avoid": [self widgetsAnd:w] }] for:w on:s];
+    [self saveSpot:w.frame kind:[self kindOf:w] on:s]; [self allow:@[] for:w on:s];
 }
 - (void)adoptOldSpot {   // version 1.0 kept one top left corner for all displays
     NSUserDefaults *u = [NSUserDefaults standardUserDefaults]; NSString *old = [u stringForKey:@"cardSpot"]; if (!old) return;
@@ -739,9 +738,9 @@ static OSStatus HotKey(EventHandlerCallRef next, EventRef ev, void *ctx);
     NSArray *a = [self widgetFrames]; NSRect c = cardWin.frame;
     return w == panel && cardWin.visible && !cardBig ? [a arrayByAddingObject:@[@(c.origin.x), @(c.origin.y), @(c.size.width), @(c.size.height)]] : a;
 }
-// Things you dropped the window on, kept per display and relative to it
+// Things you dropped the window on with Option held, kept per display and relative to it
 - (NSArray *)allowedFor:(NSWindow *)w on:(NSScreen *)s {
-    NSArray *a = [[[NSUserDefaults standardUserDefaults] dictionaryForKey:[@"allow." stringByAppendingString:[self kindOf:w]]] objectForKey:[self keyOf:s]];
+    NSArray *a = [[[NSUserDefaults standardUserDefaults] dictionaryForKey:[@"force." stringByAppendingString:[self kindOf:w]]] objectForKey:[self keyOf:s]];
     NSMutableArray *out = [NSMutableArray array];
     for (NSArray *r in a) if (r.count == 4) [out addObject:@[@([r[0] doubleValue] + s.frame.origin.x), @([r[1] doubleValue] + s.frame.origin.y), r[2], r[3]]];
     return out;
@@ -754,7 +753,7 @@ static OSStatus HotKey(EventHandlerCallRef next, EventRef ev, void *ctx);
 - (void)allow:(id)hits for:(NSWindow *)w on:(NSScreen *)s {
     NSMutableArray *rel = [NSMutableArray array];
     if ([hits isKindOfClass:[NSArray class]]) for (NSArray *r in hits) [rel addObject:@[@([r[0] doubleValue] - s.frame.origin.x), @([r[1] doubleValue] - s.frame.origin.y), r[2], r[3]]];
-    NSUserDefaults *u = [NSUserDefaults standardUserDefaults]; NSString *key = [@"allow." stringByAppendingString:[self kindOf:w]];
+    NSUserDefaults *u = [NSUserDefaults standardUserDefaults]; NSString *key = [@"force." stringByAppendingString:[self kindOf:w]];
     NSMutableDictionary *d = [NSMutableDictionary dictionaryWithDictionary:[u dictionaryForKey:key] ?: @{}];
     d[[self keyOf:s]] = rel; [u setObject:d forKey:key];
 }
@@ -786,15 +785,14 @@ static OSStatus HotKey(EventHandlerCallRef next, EventRef ev, void *ctx);
     if (w == panel) [self layoutPanelOn:s];
     NSSize z = w == panel ? [self panelSizeOn:s] : [self cardSizeOn:s];
     NSMutableDictionary *q = [[self query:z min:w == panel ? z.width : 280 window:w on:s] mutableCopy];
-    if (refused && [NSDate timeIntervalSinceReferenceDate] - refusedAt < 20) q[@"last"] = refused;
+    q[@"force"] = @((BOOL)(([NSEvent modifierFlags] & NSEventModifierFlagOption) != 0));   // hold Option to leave it on a widget
     NSDictionary *a = [self parse:@"drop" with:q];
     if (![a isKindOfClass:[NSDictionary class]]) return;
     NSRect to = [self rect:a[@"to"]];
     [self allow:a[@"allow"] for:w on:s];
-    refused = [a[@"refused"] isKindOfClass:[NSArray class]] ? a[@"refused"] : nil; refusedAt = [NSDate timeIntervalSinceReferenceDate];
     if (NSEqualSizes(to.size, z)) [self saveSpot:to kind:[self kindOf:w] on:s];
     [self move:w to:to];
-    if (w == cardWin && panel.visible && pinned) [self placePanel];
+    [self placeSoon:0.3];   // look once more, in case a widget was still settling
 }
 - (void)windowDidMove:(NSNotification *)n {   // moved by macOS, not by you or us: put it back once things settle
     if (moving || dragged || cardBig || (n.object == panel && !pinned)) return;

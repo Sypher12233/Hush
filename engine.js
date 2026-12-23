@@ -396,19 +396,17 @@ var E = (function () {
   };
 
   function same(a, b) { return a.every(function (n, i) { return Math.abs(n - b[i]) <= 6; }); }
-  // What a window was knowingly dropped on (or right beside). Those stop pushing it away: a drop always wins.
+  // What a window was knowingly dropped on (or right beside). Those stop pushing it away.
   api.touching = function (json) {
     var q = JSON.parse(json), r = q.r, G = 12;
     return JSON.stringify(q.avoid.filter(function (a) { return r[0] < a[0] + a[2] + G && r[0] + r[2] + G > a[0] && r[1] < a[1] + a[3] + G && r[1] + r[3] + G > a[1]; }));
   };
-  // A window was let go. It steps off a widget at once. Dropping it on the same place again right after means
-  // "I want it there", so then it stays: last is where the previous drop was refused, or null.
+  // A window was let go. It always steps off a widget, unless force is set (the Option key was held).
   api.drop = function (json) {
-    var q = JSON.parse(json), n = q.avoid; q.allow = []; q.avoid = [];
-    var want = JSON.parse(api.fit(JSON.stringify(q))); q.avoid = n;
-    var to = JSON.parse(api.fit(JSON.stringify(q))), pushed = Math.abs(to[0] - want[0]) + Math.abs(to[1] - want[1]) + Math.abs(to[2] - want[2]) > 2;
-    var again = pushed && q.last && Math.abs(q.last[0] - want[0]) < 60 && Math.abs(q.last[1] - want[1]) < 60;
-    return JSON.stringify({ to: pushed && !again ? to : want, refused: pushed && !again ? want.slice(0, 2) : null, allow: again ? JSON.parse(api.touching(JSON.stringify({ r: want, avoid: n }))) : [] });
+    var q = JSON.parse(json), n = q.avoid; q.allow = [];
+    if (!q.force) return JSON.stringify({ to: JSON.parse(api.fit(JSON.stringify(q))), allow: [] });
+    q.avoid = []; var want = JSON.parse(api.fit(JSON.stringify(q)));
+    return JSON.stringify({ to: want, allow: JSON.parse(api.touching(JSON.stringify({ r: want, avoid: n }))) });
   };
   // Nearest free place for a window. All rectangles are [x, y, w, h]; spot is a fraction of the free space.
   // It moves aside first and only shrinks when there is no room. With no room at all it stays at the chosen spot.
