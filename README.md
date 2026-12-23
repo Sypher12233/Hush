@@ -12,6 +12,7 @@ A macOS menu bar app for light-sensitive eyes, with a desktop card of quotes tha
 - **Mac controls:** brightness, Night Shift, dark mode, True Tone, keyboard backlight
 - **Eye breaks** and a gentle brighten after sleep
 - **Quote card:** 24 quotes, each with its own font and background, and a 10,000-hour tracker
+- **Widget friendly:** the card sizes itself to each screen and moves off your desktop widgets. Hold ⌥ Option as you let go to leave it on one
 
 ![Quote cards](docs/quote-cards.jpg)
 
