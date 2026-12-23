@@ -31,7 +31,7 @@ var E = (function () {
     auto: { on: false, sun: false, lat: 51.48, lon: 0, fade: 20,
       blocks: [{ id: 'day', scene: 'softday', at: 420 }, { id: 'evening', scene: 'evening', at: 1080 }, { id: 'night', scene: 'night', at: 1320 }] },
     rules: [], breaks: { on: false, every: 20, secs: 20 },
-    gentleWake: true, pinned: false, mini: false, keys: false, dock: true, guard: true,
+    gentleWake: true, pinned: false, mini: false, bright: 'mirror', keys: false, dock: true, guard: true,
     quotes: { on: true, every: 4, size: 'm', top: false, hold: false, goal: '', done: 0, log: {}, start: 0, seen: 0, order: [], pos: 0, since: 0, own: [], hidden: [] }
   };
 
@@ -228,7 +228,13 @@ var E = (function () {
     }
     lastPush = now;
   }
-  function sendPrefs(ask) { act({ op: 'prefs', keys: S.keys, dock: S.dock, guard: S.guard, ask: !!ask }); }
+  // Match mode: every screen follows the Mac's own display. Without one (lid closed) they simply move together.
+  function follow() {
+    if (S.bright !== 'mirror') return;
+    var src = null; env.screens.forEach(function (s) { if (s.kind === 'apple' && typeof s.bright === 'number' && (!src || s.builtin && !src.builtin)) src = s; });
+    if (src) env.screens.forEach(function (s) { if (s !== src && typeof s.bright === 'number' && Math.abs(s.bright - src.bright) > 0.75) { s.bright = src.bright; act({ op: 'screen', key: s.key, ctl: 'bright', value: src.bright }); } });
+  }
+  function sendPrefs(ask) { act({ op: 'prefs', bright: S.bright, keys: S.keys, dock: S.dock, guard: S.guard, ask: !!ask }); }
   function sendFocus() { act({ op: 'focus', mode: S.focus.mode, strength: S.focus.strength / 100, size: S.focus.size / 100 }); }
   function startBreak(now) { breakEnd = now + S.breaks.secs * 1000; workMs = 0; dirty = true; act({ op: 'break', secs: S.breaks.secs }); }
 
@@ -289,16 +295,18 @@ var E = (function () {
     exclude: function (a) { S.excluded = S.excluded.filter(function (n) { return n !== a.name; }); if (a.value) S.excluded.push(a.name); redraw(); needSave = dirty = true; },
     method: function (a) { S.method = a.value === 'overlay' ? 'overlay' : 'gamma'; act({ op: 'restore' }); redraw(); needSave = dirty = true; },
     set: function (a) { ['gentleWake', 'pinned', 'mini'].forEach(function (k) { if (a[k] !== undefined) S[k] = !!a[k]; }); needSave = dirty = true; act({ op: 'panel', pinned: S.pinned, mini: S.mini }); },
-    prefs: function (a) { ['keys', 'dock', 'guard'].forEach(function (k) { if (a[k] !== undefined) S[k] = !!a[k]; }); needSave = dirty = true; sendPrefs(a.keys === true); },
+    prefs: function (a) { ['keys', 'dock', 'guard'].forEach(function (k) { if (a[k] !== undefined) S[k] = !!a[k]; });
+      if (a.bright === 'mirror' || a.bright === 'single') S.bright = a.bright;
+      needSave = dirty = true; sendPrefs(a.keys === true || a.bright === 'single'); follow(); },
     screen: function (a) {   // key '*' moves every screen to the same level
-      var v = clamp(a.value, 0, 100);
+      var v = clamp(a.value, 0, 100); if (S.bright === 'mirror' && a.ctl === 'bright') a.key = '*';
       env.screens.forEach(function (s) { if ((a.key === '*' || s.key === a.key) && typeof s[a.ctl] === 'number') { s[a.ctl] = v; act({ op: 'screen', key: s.key, ctl: a.ctl, value: v }); } });
       dirty = true;
     },
     rescan: function () { act({ op: 'rescan' }); },
     redraw: function () { redraw(); },
     // facts coming from the native side
-    screens: function (a) { env.screens = a.list; dirty = true; },
+    screens: function (a) { env.screens = a.list; dirty = true; follow(); },
     displays: function (a) { env.displays = a.list; redraw(); dirty = true; sendFocus(); },
     apps: function (a) { env.apps = a.list; dirty = true; },
     front: function (a) { env.front = a; checkRules(); },
@@ -341,7 +349,7 @@ var E = (function () {
       breaks: S.breaks, breakIn: S.breaks.on ? Math.max(1, Math.ceil((S.breaks.every * 60000 - workMs) / 60000)) : null,
       quotes: { on: S.quotes.on, every: S.quotes.every, size: S.quotes.size, top: S.quotes.top, hold: S.quotes.hold, goal: S.quotes.goal, done: S.quotes.done, hidden: S.quotes.hidden.length, total: allQuotes().length, t: quoteNow().t, a: quoteNow().a, pace: pace(), session: S.quotes.start ? Math.max(1, sessionMin(now)) : 0 },
       method: S.method, excluded: S.excluded, gentleWake: S.gentleWake, pinned: S.pinned, mini: S.mini,
-      screens: env.screens, keys: S.keys, dock: S.dock, guard: S.guard,
+      screens: env.screens, bright: S.bright, keys: S.keys, dock: S.dock, guard: S.guard,
       displays: env.displays, apps: env.apps, front: env.front, caps: env.caps, sys: env.sys
     };
   }

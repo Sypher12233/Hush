@@ -295,6 +295,7 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
     double scrollSum; NSTimeInterval closedAt;
     NSURL *savePath, *runMark;
     NSMutableArray *screens; dispatch_queue_t ddc; NSMutableDictionary *pending, *mutedAt, *softDim; int scanNo; BOOL flushing;
+    BOOL matchAll; CGDirectDisplayID focusScreen; NSTimeInterval clickedAt; NSTimer *followTimer;   // brightness: all alike, or the screen in use
     BOOL wantKeys, wantDock, wantGuard; CFMachPortRef tap; CFRunLoopSourceRef tapSource; pid_t guardPid; dispatch_source_t termSource; id activity;
     int iconMissing; NSTimeInterval iconRebuilt; id scrollMonitor;
     HushPanel *hud; NSTextField *hudText; NSView *hudBar;
@@ -346,6 +347,7 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
     [self cmd:@"caps" args:@{ @"gray": @((BOOL)(pSetGray && pGetGray)) }];
     [self sendDisplays];
     [self sendFront:[[NSWorkspace sharedWorkspace] frontmostApplication]];
+    [NSEvent addGlobalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown handler:^(NSEvent *e) { [self clickedSomewhere]; }];
     NSTimer *h = [NSTimer scheduledTimerWithTimeInterval:10 target:self selector:@selector(health) userInfo:nil repeats:YES]; h.tolerance = 3;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [self showPanel]; });
 }
@@ -431,8 +433,8 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
     else if ([op isEqualToString:@"screen"]) [self setScreen:a[@"key"] ctl:a[@"ctl"] to:[a[@"value"] doubleValue]];
     else if ([op isEqualToString:@"rescan"]) [self scanScreens];
     else if ([op isEqualToString:@"prefs"]) {
-        wantKeys = [a[@"keys"] boolValue]; wantDock = [a[@"dock"] boolValue]; wantGuard = [a[@"guard"] boolValue];
-        [self setKeys:[a[@"ask"] boolValue]]; [self setGuard]; [self setDock];
+        matchAll = ![a[@"bright"] isEqual:@"single"]; wantKeys = [a[@"keys"] boolValue]; wantDock = [a[@"dock"] boolValue]; wantGuard = [a[@"guard"] boolValue];
+        [self setKeys:[a[@"ask"] boolValue]]; [self setGuard]; [self setDock]; [self watchBrightness];
     }
     else if ([op isEqualToString:@"quit"]) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.7 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [NSApp terminate:nil]; });
 }
@@ -619,7 +621,10 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
     if (!a.bundleIdentifier || [a.bundleIdentifier isEqualToString:[[NSBundle mainBundle] bundleIdentifier]]) return;
     [self cmd:@"front" args:@{ @"bundle": a.bundleIdentifier, @"name": a.localizedName ?: a.bundleIdentifier }];
 }
-- (void)frontChanged:(NSNotification *)n { [self sendFront:n.userInfo[NSWorkspaceApplicationKey]]; }
+- (void)frontChanged:(NSNotification *)n {
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(appSwitched) object:nil]; [self performSelector:@selector(appSwitched) withObject:nil afterDelay:0.25];
+    [self sendFront:n.userInfo[NSWorkspaceApplicationKey]];
+}
 - (void)sendApps {
     NSMutableArray *l = [NSMutableArray array];
     for (NSRunningApplication *a in [[NSWorkspace sharedWorkspace] runningApplications])
@@ -629,7 +634,7 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
 }
 - (void)pollSystem {
     if (!panel.visible) return;
-    NSMutableDictionary *d = [ReadSystem() mutableCopy]; d[@"keysOk"] = @((BOOL)(tap != NULL)); [self cmd:@"sys" args:d];
+    NSMutableDictionary *d = [ReadSystem() mutableCopy]; d[@"keysOk"] = @((BOOL)(tap != NULL)); d[@"keysWanted"] = @([self needKeys]); [self cmd:@"sys" args:d];
     [self readAppleScreens]; [self sendScreens];
 }
 
@@ -682,14 +687,14 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
                 }
                 h.val = val; h.max = max;
             }
-            [self applySoft]; [self sendScreens];
+            [self applySoft]; [self sendScreens]; [self setKeys:NO];
         });
     });
 }
 - (void)readAppleScreens { float v; for (HushScreen *h in screens) if ([h.kind isEqualToString:@"apple"] && pGetBright && pGetBright(h.did, &v) == 0) h.val[@"bright"] = @(v * 100); }
 - (void)sendScreens {
     NSMutableArray *a = [NSMutableArray array];
-    for (HushScreen *h in screens) { NSMutableDictionary *d = [NSMutableDictionary dictionaryWithDictionary:h.val]; d[@"key"] = h.key; d[@"name"] = h.name; d[@"kind"] = h.kind; [a addObject:d]; }
+    for (HushScreen *h in screens) { NSMutableDictionary *d = [NSMutableDictionary dictionaryWithDictionary:h.val]; d[@"key"] = h.key; d[@"name"] = h.name; d[@"kind"] = h.kind; d[@"builtin"] = @((BOOL)(CGDisplayIsBuiltin(h.did) != 0)); d[@"focus"] = @((BOOL)(h.did == [self targetScreen])); [a addObject:d]; }
     [self cmd:@"screens" args:@{ @"list": a }];
 }
 - (void)applySoft {
@@ -720,8 +725,33 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
 }
 
 // ---------------------------------------------------------------- brightness and volume keys
+- (BOOL)hasApple { for (HushScreen *h in screens) if ([h.kind isEqualToString:@"apple"]) return YES; return NO; }
+// Matching the Mac's own display only means watching it, so that mode needs no keys and no permission unless the lid is closed.
+- (BOOL)needKeys { return wantKeys || !matchAll || (screens.count && ![self hasApple]); }
+- (void)watchBrightness {
+    [followTimer invalidate]; followTimer = nil; if (!matchAll) return;
+    followTimer = [NSTimer timerWithTimeInterval:0.35 target:self selector:@selector(followMac) userInfo:nil repeats:YES]; followTimer.tolerance = 0.1;
+    [[NSRunLoop mainRunLoop] addTimer:followTimer forMode:NSRunLoopCommonModes];
+}
+- (void)followMac {
+    if (screens.count < 2) return;
+    float v;
+    for (HushScreen *h in screens) if ([h.kind isEqualToString:@"apple"] && pGetBright && pGetBright(h.did, &v) == 0 && fabs(v * 100 - [h.val[@"bright"] doubleValue]) > 0.4) { [self readAppleScreens]; [self sendScreens]; return; }
+}
+// The screen in use: the last one clicked, or the one with the window of the app you switched to
+- (CGDirectDisplayID)screenAt:(NSPoint)p { for (NSScreen *s in [NSScreen screens]) if (NSPointInRect(p, s.frame)) return ScreenID(s); return 0; }
+- (CGDirectDisplayID)targetScreen {
+    for (HushScreen *h in screens) if (h.did == focusScreen) return focusScreen;   // still connected
+    return [self screenAt:[NSEvent mouseLocation]];
+}
+- (void)useScreen:(CGDirectDisplayID)d { if (!d || d == focusScreen) return; focusScreen = d; if (panel.visible) [self sendScreens]; }
+- (void)clickedSomewhere { clickedAt = [NSDate timeIntervalSinceReferenceDate]; [self useScreen:[self screenAt:[NSEvent mouseLocation]]]; }
+- (void)appSwitched {
+    if ([NSDate timeIntervalSinceReferenceDate] - clickedAt < 0.8) return;   // it came from a click, which already says which screen
+    NSRect f = [self frontWindow]; if (!NSIsEmptyRect(f)) [self useScreen:[self screenAt:NSMakePoint(NSMidX(f), NSMidY(f))]];
+}
 - (void)setKeys:(BOOL)ask {
-    if (!wantKeys) {
+    if (![self needKeys]) {
         if (tap) { CGEventTapEnable(tap, false); CFRunLoopRemoveSource(CFRunLoopGetMain(), tapSource, kCFRunLoopCommonModes); CFRelease(tapSource); CFMachPortInvalidate(tap); CFRelease(tap); tap = NULL; tapSource = NULL; }
         return;
     }
@@ -732,19 +762,25 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
     tapSource = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0);
     CFRunLoopAddSource(CFRunLoopGetMain(), tapSource, kCFRunLoopCommonModes); CGEventTapEnable(tap, true);
 }
-- (void)tapStopped { if (tap && wantKeys) CGEventTapEnable(tap, true); }
+- (void)tapStopped { if (tap) CGEventTapEnable(tap, true); }
 // Returns YES when Hush dealt with the key, so macOS should not. Every key that is not brightness or volume passes straight through.
 - (BOOL)mediaKey:(int)k fine:(BOOL)fine {
     double by = fine ? 100.0 / 64 : 100.0 / 16;
-    if (k == 2 || k == 3) {   // brightness: the screen under the pointer
-        NSPoint m = [NSEvent mouseLocation]; CGDirectDisplayID d = 0;
-        for (NSScreen *s in [NSScreen screens]) if (NSPointInRect(m, s.frame)) d = ScreenID(s);
+    if (k == 2 || k == 3) {
+        if (matchAll) {
+            if ([self hasApple]) return NO;   // macOS moves its own display and the others follow it
+            BOOL any = NO; double v = -1;
+            for (HushScreen *h in screens) if (h.val[@"bright"]) { if (v < 0) v = [h.val[@"bright"] doubleValue] + (k == 2 ? by : -by); [self step:h ctl:@"bright" to:v label:@"Brightness"]; any = YES; }
+            return any;
+        }
+        CGDirectDisplayID d = [self targetScreen];
         for (HushScreen *h in screens) if (h.did == d) {
             if (!h.val[@"bright"] || [h.kind isEqualToString:@"apple"]) return NO;   // macOS already does this one well
             [self step:h ctl:@"bright" to:[h.val[@"bright"] doubleValue] + (k == 2 ? by : -by) label:@"Brightness"]; return YES;
         }
         return NO;
     }
+    if (!wantKeys) return NO;
     NSString *spk = MonitorSpeaker(); if (!spk) return NO;
     HushScreen *h = nil; int n = 0;
     for (HushScreen *x in screens) if (x.val[@"volume"] && [x.kind isEqualToString:@"ddc"]) { n++; if (!h || [x.name isEqualToString:spk]) h = x; }
@@ -924,6 +960,7 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
     if ([c isEqualToString:@"cardReady"]) { cardReady = YES; [self cmd:@"cardRefresh" args:@{}]; }
     else if ([c isEqualToString:@"ready"]) { webReady = YES; [self cmd:@"refresh" args:@{}]; }
     else if ([c isEqualToString:@"close"]) { [panel orderOut:nil]; }
+    else if ([c isEqualToString:@"accessSettings"]) { [self setKeys:YES]; [[NSWorkspace sharedWorkspace] openURL:[NSURL URLWithString:@"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"]]; }
     else if ([c isEqualToString:@"displaySettings"]) [[NSWorkspace sharedWorkspace] openURL:[NSURL URLWithString:@"x-apple.systempreferences:com.apple.Displays-Settings.extension"]];
     else if ([c isKindOfClass:[NSString class]]) [self cmd:c args:[b[@"args"] isKindOfClass:[NSDictionary class]] ? b[@"args"] : @{}];
 }

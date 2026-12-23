@@ -126,8 +126,10 @@ body.mini nav,body.mini main{display:none} body.mini #sky{height:104px} body.min
   <div class="btns" id="qRes"><button class="btn" data-c="quoteRestore">Bring back hidden quotes</button></div>
 </section>
 <section id="Mac" hidden>
-  <h2>Screens</h2><div id="screens"></div>
-  <div class="card"><div class="row"><label for="pKeys">Brightness keys follow the pointer<small id="keyNote"></small></label><input type="checkbox" class="sw" id="pKeys"></div></div>
+  <h2>Screen brightness</h2>
+  <div class="card"><div class="seg" id="bmode"></div><p class="note" id="bnote" style="padding:2px 0 8px"></p><div class="btns" id="acc"><button class="btn main" data-c="accessSettings">Allow Hush to use the keys</button></div></div>
+  <div id="screens"></div>
+  <div class="card"><div class="row"><label for="pKeys">Volume keys work on monitor speakers<small>Only while sound plays through a monitor</small></label><input type="checkbox" class="sw" id="pKeys"></div></div>
   <h2>This Mac</h2>
   <div class="card" id="mac"></div>
   <h2>Apply the filter to</h2><div class="card" id="displays"></div>
@@ -185,17 +187,17 @@ slider($('qsl'),'qev','Change every',1,24,function(v){return v===1?'1 hour':v+' 
 function sysSend(k){return function(v){sysAt=Date.now();send('system',{key:k,value:v})}}
 slider($('mac'),'brightness','Screen brightness',2,100,pct,sysSend('brightness'));
 function swRow(id,label,note){var d=document.createElement('div');d.className='row';d.innerHTML='<label for="y_'+id+'">'+label+(note?'<small>'+note+'</small>':'')+'</label><input type="checkbox" class="sw" id="y_'+id+'">';d.querySelector('input').onchange=function(){sysSend(id)(this.checked?1:0)};$('mac').appendChild(d);return d}
-var KIND={apple:'',ddc:'',soft:'This screen does not accept controls, so Hush dims its picture instead',wait:'Checking this screen'};
+var KIND={apple:'',ddc:'Hush controls its real backlight',soft:'This screen does not accept controls, so Hush dims its picture instead',wait:'Checking this screen'};
 function scr(key,ctl){return function(v){send('screen',{key:key,ctl:ctl,value:v})}}
-function drawScreens(l){
-  if(fresh('scr',l.map(function(s){return[s.key,s.name,s.kind,typeof s.bright,typeof s.contrast,typeof s.volume]}))){
+function drawScreens(l,mode){
+  if(fresh('scr',l.map(function(s){return[s.key,s.name,s.kind,typeof s.bright,typeof s.contrast,typeof s.volume]}).concat(mode))){
     held=null;$('screens').innerHTML='';
-    if(l.length>1){var a=document.createElement('div');a.className='card';$('screens').appendChild(a);slider(a,'x_all','All screens',0,100,pct,scr('*','bright'))}
-    l.forEach(function(s,i){var d=document.createElement('div');d.className='card';d.innerHTML='<div class="row"><span class="t"><b>'+esc(s.name)+'</b><small>'+KIND[s.kind]+'</small></span></div>';$('screens').appendChild(d);
-      [['bright','Brightness'],['contrast','Contrast'],['volume','Volume']].forEach(function(c){if(typeof s[c[0]]==='number')slider(d,'x_'+i+c[0],c[1],0,100,pct,scr(s.key,c[0]))})});
+    if(l.length>1){var a=document.createElement('div');a.className='card';$('screens').appendChild(a);slider(a,'x_all',mode==='mirror'?'Brightness of all screens':'Set all at once',0,100,pct,scr('*','bright'))}
+    l.forEach(function(s,i){var d=document.createElement('div');d.className='card';d.innerHTML='<div class="row"><span class="t"><b>'+esc(s.name)+'</b><small>'+KIND[s.kind]+'</small><small id="x_f'+i+'"></small></span></div>';$('screens').appendChild(d);
+      [['bright','Brightness'],['contrast','Contrast'],['volume','Volume']].forEach(function(c){if(typeof s[c[0]]==='number'&&!(mode==='mirror'&&l.length>1&&c[0]==='bright'))slider(d,'x_'+i+c[0],c[1],0,100,pct,scr(s.key,c[0]))})});
     var b=document.createElement('div');b.className='btns';b.innerHTML='<button class="btn">Check screens again</button>';b.firstChild.onclick=function(){send('rescan')};$('screens').appendChild(b);
   }
-  var n=0,sum=0;l.forEach(function(s,i){['bright','contrast','volume'].forEach(function(c){if(typeof s[c]==='number'&&SL['x_'+i+c])SL['x_'+i+c].set(Math.round(s[c]))});if(typeof s.bright==='number'){n++;sum+=s.bright}});
+  var n=0,sum=0;l.forEach(function(s,i){['bright','contrast','volume'].forEach(function(c){if(typeof s[c]==='number'&&SL['x_'+i+c])SL['x_'+i+c].set(Math.round(s[c]))});if(typeof s.bright==='number'){n++;sum+=s.bright}$('x_f'+i).textContent=mode==='single'&&s.focus?'The brightness keys control this one now':''});
   if(l.length>1&&n)SL.x_all.set(Math.round(sum/n));
 }
 var sysRows={nsOn:swRow('nsOn','Night Shift','Built into macOS. Adds to Warmth')};
@@ -210,7 +212,7 @@ $('tints').onclick=function(e){var b=e.target.closest('button');if(b)send('look'
 var FM={off:['Off','Dims everything except where you are looking.'],band:['Ruler','A clear strip follows the pointer. Good for reading line by line.'],spot:['Spotlight','A soft circle of light follows the pointer.'],window:['Window','Only the window you are using stays bright.']};
 function seg(el,map,cb){el.innerHTML=Object.keys(map).map(function(k){return'<button data-k="'+k+'">'+(map[k][0])+'</button>'}).join('');el.onclick=function(e){if(e.target.dataset.k)cb(e.target.dataset.k)}}
 function segSet(el,v){el.querySelectorAll('button').forEach(function(b){b.setAttribute('aria-pressed',b.dataset.k===v)})}
-seg($('fmode'),FM,function(k){send('focus',{mode:k})});seg($('method'),{gamma:['Precise'],overlay:['Overlay']},function(k){send('method',{value:k})});
+seg($('fmode'),FM,function(k){send('focus',{mode:k})});seg($('bmode'),{mirror:['Match all'],single:['One at a time']},function(k){send('prefs',{bright:k})});seg($('method'),{gamma:['Precise'],overlay:['Overlay']},function(k){send('method',{value:k})});
 $('keys').innerHTML=[['Relief scene','R'],['Filter on or off','O'],['Dimmer, brighter','↓ ↑'],['Cooler, warmer','← →'],['Next focus mode','F'],['Rest my eyes','B'],['Open Hush','H'],['Next quote','N']].map(function(k){return'<span>'+k[0]+'</span><kbd>⌃⌥⌘ '+k[1]+'</kbd>'}).join('');
 
 seg($('qSize'),{s:['Small'],m:['Medium'],l:['Large']},function(k){send('quote',{size:k})});
@@ -282,8 +284,10 @@ function ui(v){
   $('qPace').textContent=P?P.today+' h today, about '+P.week+' h a week'+(P.year-new Date().getFullYear()<=25?'. At this pace: '+P.year:''):'Start the timer when you work. It adds up here';
   $('qSess').textContent=Q.session?'Stop, '+Q.session+' min':'Start timer';$('qOn').checked=Q.on;$('qHold').checked=Q.hold;$('qTop').checked=Q.top;$('qNow').textContent='Now: '+(Q.a||Q.t);SL.qev.set(Q.every);segSet($('qSize'),Q.size);$('qRes').hidden=!Q.hidden;
   $('wake').checked=v.gentleWake;segSet($('method'),v.method);
-  drawScreens(v.screens);$('pKeys').checked=v.keys;$('pDock').checked=v.dock;$('pGuard').checked=v.guard;
-  $('keyNote').textContent=v.keys&&!v.sys.keysOk?'Waiting: allow Hush in System Settings, Privacy & Security, Accessibility':'Also the volume keys, for sound played through a monitor';
+  drawScreens(v.screens,v.bright);segSet($('bmode'),v.bright);
+  $('bnote').textContent=v.bright==='mirror'?'Every screen follows your Mac\u2019s own display, whether you use the keys, a slider or automatic brightness.':'The keys control the screen you last clicked on, or the one with the app you switched to.';
+  $('acc').hidden=!(v.sys.keysWanted&&!v.sys.keysOk);
+  $('pKeys').checked=v.keys;$('pDock').checked=v.dock;$('pGuard').checked=v.guard;
   var quiet=Date.now()-sysAt<1500;
   ['brightness','nsStrength','keyLight'].forEach(function(k){SL[k].el.hidden=!(k in v.sys)||(k==='brightness'&&v.screens.length>0);if(k in v.sys&&!quiet)SL[k].set(v.sys[k])});
   for(var k in sysRows){sysRows[k].hidden=!(k in v.sys);if(k in v.sys&&!quiet)$('y_'+k).checked=!!v.sys[k]}

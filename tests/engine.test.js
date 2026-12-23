@@ -65,7 +65,14 @@ cmd('session'); step(); let done0 = I.state().quotes.done; for (let i = 0; i < 7
 E.init(null); step(); cmd('session'); run(600000, 60000); step(5 * 3600000); run(600000, 60000); r = []; for (let i = 0; i < 3; i++) r.push(...step(60000).actions); const s3 = r.filter(a => a.op == 'save').pop().json; T += 8 * 3600000; E.init(s3); step(); cmd('session'); step(); A(Math.abs(I.state().quotes.done - 23 / 60) < .05, I.state().quotes.done);
 for (const b of ['{"quotes":5}', '{"quotes":{"order":3,"log":null,"own":{}}}', '{"quotes":{"order":["gone"],"pos":99}}']) { E.init(b); A(step().card.q.t); }
 // screens and preferences
-E.init(null); r = step(); A.deepEqual(r.actions.find(a => a.op == 'prefs'), { op: 'prefs', keys: false, dock: true, guard: true, ask: false });
+E.init(null); r = step(); A.deepEqual(r.actions.find(a => a.op == 'prefs'), { op: 'prefs', bright: 'mirror', keys: false, dock: true, guard: true, ask: false });
+// match all: others follow the Mac's display, from keys, sliders or by itself, and small jitter is ignored
+const scr = (a, b, c) => cmd('screens', { list: [{ key: 'c', name: 'TV', kind: 'soft', bright: c }, { key: 'b', name: 'Dell', kind: 'ddc', bright: b, volume: 9 }, { key: 'a', name: 'Built-in', kind: 'apple', builtin: true, bright: a }, { key: 'w', name: 'New', kind: 'wait' }] }), acts = () => step().actions.filter(a => a.op == 'screen').map(a => a.key + a.ctl[0] + a.value);
+scr(60, 40, 100); A.deepEqual(acts(), ['cb60', 'bb60']); scr(60.5, 60, 60); A.deepEqual(acts(), []); scr(0, 60, 60); A.deepEqual(acts(), ['cb0', 'bb0']);
+cmd('screen', { key: 'b', ctl: 'bright', value: 30 }); A.deepEqual(acts(), ['cb30', 'bb30', 'ab30']); cmd('screen', { key: 'b', ctl: 'volume', value: 30 }); A.deepEqual(acts(), ['bv30']);
+cmd('screens', { list: [{ key: 'b', kind: 'ddc', bright: 40 }, { key: 'c', kind: 'soft', bright: 90 }] }); A.deepEqual(acts(), []);   // lid closed: nothing to follow
+cmd('prefs', { bright: 'single' }); r = step(); A.deepEqual([r.actions.find(a => a.op == 'prefs').bright, r.actions.find(a => a.op == 'prefs').ask], ['single', true]); scr(60, 40, 100); A.deepEqual(acts(), []);
+cmd('prefs', { bright: 'mirror' }); A.deepEqual(acts(), ['cb60', 'bb60']); cmd('prefs', { bright: 'zz' }); A.equal(step().view.bright, 'mirror'); cmd('prefs', { bright: 'single' }); step();
 cmd('screens', { list: [{ key: 'a', name: 'Built-in', kind: 'apple', bright: 60 }, { key: 'b', name: 'Dell', kind: 'ddc', bright: 40, contrast: 70 }] });
 cmd('screen', { key: 'b', ctl: 'bright', value: 130 }); r = step(); A.deepEqual(r.actions.filter(a => a.op == 'screen'), [{ op: 'screen', key: 'b', ctl: 'bright', value: 100 }]); A.equal(r.view.screens[1].bright, 100);
 cmd('screen', { key: '*', ctl: 'bright', value: 25 }); A.equal(step().actions.filter(a => a.op == 'screen').length, 2);
