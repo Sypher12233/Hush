@@ -64,4 +64,18 @@ cmd('session'); step(); let done0 = I.state().quotes.done; for (let i = 0; i < 7
 // a session ignores sleep and time while Hush was closed
 E.init(null); step(); cmd('session'); run(600000, 60000); step(5 * 3600000); run(600000, 60000); r = []; for (let i = 0; i < 3; i++) r.push(...step(60000).actions); const s3 = r.filter(a => a.op == 'save').pop().json; T += 8 * 3600000; E.init(s3); step(); cmd('session'); step(); A(Math.abs(I.state().quotes.done - 23 / 60) < .05, I.state().quotes.done);
 for (const b of ['{"quotes":5}', '{"quotes":{"order":3,"log":null,"own":{}}}', '{"quotes":{"order":["gone"],"pos":99}}']) { E.init(b); A(step().card.q.t); }
+// window placement: on screen, clear of widgets whenever that is possible, stable, and shrinks only when it must
+const fit = q => JSON.parse(E.fit(JSON.stringify(Object.assign({ min: 280, spot: [0.02, 0.96], avoid: [] }, q)))), hit = (a, b) => a[0] < b[0] + b[2] && a[0] + a[2] > b[0] && a[1] < b[1] + b[3] && a[1] + a[3] > b[1];
+const air = [0, 0, 1470, 900], W = [[20, 700, 170, 170], [200, 700, 350, 170], [20, 340, 350, 340]];
+let f1 = fit({ v: air, w: 441, h: 276, avoid: W }); W.forEach(a => A(!hit(f1, a), f1)); A.equal(f1[2], 441);
+A.deepEqual(fit({ v: air, w: 441, h: 276 }), [21, 599, 441, 276]);            // free spot is left alone
+f1 = fit({ v: [0, 0, 700, 500], w: 441, h: 276, avoid: [[0, 0, 340, 500]] }); A(f1[2] < 441 && f1[0] >= 352, f1);   // shrinks to fit
+A.equal(fit({ v: [0, 0, 700, 500], w: 441, h: 276, avoid: [[0, 0, 700, 500]] })[2], 441);                          // no room: stays put
+let rs = 7, rnd = n => (rs = rs * 16807 % 2147483647) % n, clear = 0;
+for (let i = 0; i < 4000; i++) {
+  const v = [rnd(3000) - 1500, rnd(1500) - 700, 1200 + rnd(2400), 700 + rnd(1300)], w = 320 + rnd(500), av = []; for (let k = rnd(9); k--;) av.push([v[0] + rnd(v[2]) - 80, v[1] + rnd(v[3]) - 80, 160 + rnd(200), 160 + rnd(200)]);
+  const o = fit({ v, w, h: w * .625, avoid: av, spot: [rnd(101) / 100, rnd(101) / 100] });
+  A(o[0] >= v[0] - 1 && o[1] >= v[1] - 1 && o[0] + o[2] <= v[0] + v[2] + 1 && o[1] + o[3] <= v[1] + v[3] + 1, [v, o]); if (!av.some(a => hit(o, a))) clear++;
+}
+console.log('random layouts clear of widgets', clear, 'of 4000'); A(clear > 3950);
 console.log('ALL OK');

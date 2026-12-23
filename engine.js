@@ -395,6 +395,26 @@ var E = (function () {
     acts = []; return JSON.stringify(r);
   };
 
+  // Nearest free place for a window. All rectangles are [x, y, w, h]; spot is a fraction of the free space.
+  // It moves aside first and only shrinks when there is no room. With no room at all it stays at the chosen spot.
+  api.fit = function (json) {
+    var q = JSON.parse(json), v = q.v, G = 12, w = Math.min(q.w, v[2]), h = q.h * w / q.w, first = null;
+    if (h > v[3]) { w *= v[3] / h; h = v[3]; }
+    var A = q.avoid.filter(function (a) { return a[0] < v[0] + v[2] && a[0] + a[2] > v[0] && a[1] < v[1] + v[3] && a[1] + a[3] > v[1]; });
+    function inside(x, y) { return x >= v[0] - 0.5 && y >= v[1] - 0.5 && x + w <= v[0] + v[2] + 0.5 && y + h <= v[1] + v[3] + 0.5; }
+    function free(x, y) { return A.every(function (a) { return x + w + G <= a[0] + 0.5 || x >= a[0] + a[2] + G - 0.5 || y + h + G <= a[1] + 0.5 || y >= a[1] + a[3] + G - 0.5; }); }
+    for (;;) {
+      var X = v[0] + (v[2] - w) * clamp(q.spot[0], 0, 1), Y = v[1] + (v[3] - h) * clamp(q.spot[1], 0, 1);
+      if (!first) first = [X, Y, w, h];
+      var xs = [X, v[0] + G, v[0] + v[2] - w - G], ys = [Y, v[1] + G, v[1] + v[3] - h - G], best = null, bd = Infinity;
+      A.forEach(function (a) { xs.push(a[0] + a[2] + G, a[0] - w - G); ys.push(a[1] + a[3] + G, a[1] - h - G); });
+      xs.forEach(function (x) { ys.forEach(function (y) { var d = (x - X) * (x - X) + (y - Y) * (y - Y); if (d < bd && inside(x, y) && free(x, y)) { bd = d; best = [x, y, w, h]; } }); });
+      if (best) return JSON.stringify(best.map(Math.round));
+      if (w <= q.min) return JSON.stringify(first.map(Math.round));
+      var n = Math.max(q.min, w * 0.9); h *= n / w; w = n;
+    }
+  };
+
   api._ = { white: white, vec: vec, tables: tables, sun: sun, look: look, stats: stats, overlayFor: overlayFor, state: function () { return S; }, cur: function () { return cur; }, BUILTIN: BUILTIN };
   return api;
 })();
