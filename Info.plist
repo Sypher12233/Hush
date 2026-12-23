@@ -3,7 +3,7 @@
 <plist version="1.0"><dict>
 <key>CFBundleName</key><string>Hush</string><key>CFBundleDisplayName</key><string>Hush</string>
 <key>CFBundleIdentifier</key><string>local.hush.display</string><key>CFBundleExecutable</key><string>Hush</string>
-<key>CFBundlePackageType</key><string>APPL</string><key>CFBundleShortVersionString</key><string>1.1.1</string><key>CFBundleVersion</key><string>3</string>
+<key>CFBundlePackageType</key><string>APPL</string><key>CFBundleShortVersionString</key><string>1.1.2</string><key>CFBundleVersion</key><string>4</string>
 <key>CFBundleIconFile</key><string>Hush</string><key>LSMinimumSystemVersion</key><string>12.0</string><key>LSUIElement</key><true/>
 <key>NSHighResolutionCapable</key><true/>
 <key>CFBundleURLTypes</key><array><dict><key>CFBundleURLName</key><string>Hush</string><key>CFBundleURLSchemes</key><array><string>hush</string></array></dict></array>

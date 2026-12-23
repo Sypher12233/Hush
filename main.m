@@ -136,14 +136,30 @@ static void WriteSystem(NSString *key, double v) {
 
 @interface HushDrag : NSView   // sits over the title so the panel can be moved
 @property (copy) void (^onDouble)(void);
-@property (copy) void (^onDrag)(void);
+@property (copy) BOOL (^onDrag)(void);    // return NO to refuse
+@property (copy) void (^onDrop)(void);
 @end
-@implementation HushDrag
+@implementation HushDrag { NSPoint start, origin; BOOL ready, moved; }
+// Moves the window itself rather than handing the drag to macOS, which does not report the moment you let go.
 - (BOOL)acceptsFirstMouse:(NSEvent *)e { return YES; }
 - (void)mouseDown:(NSEvent *)e {
+    ready = moved = NO;
     if (e.clickCount == 2 && self.onDouble) { self.onDouble(); return; }
-    if (self.onDrag) self.onDrag();
-    [self.window performWindowDragWithEvent:e];
+    start = [NSEvent mouseLocation]; origin = self.window.frame.origin; ready = YES;
+}
+- (void)mouseDragged:(NSEvent *)e {
+    if (!ready) return;
+    NSPoint p = [NSEvent mouseLocation];
+    if (!moved) {
+        if (hypot(p.x - start.x, p.y - start.y) < 3) return;   // a click is not a move
+        if (self.onDrag && !self.onDrag()) { ready = NO; return; }
+        moved = YES;
+    }
+    [self.window setFrameOrigin:NSMakePoint(origin.x + p.x - start.x, origin.y + p.y - start.y)];
+}
+- (void)mouseUp:(NSEvent *)e {
+    BOOL done = moved; ready = moved = NO;
+    if (done && self.onDrop) self.onDrop();
 }
 @end
 
@@ -187,7 +203,7 @@ static OSStatus HotKey(EventHandlerCallRef next, EventRef ev, void *ctx);
     HushPanel *cardWin;                                 // the quote card
     BOOL cardReady, cardTop, cardBig, moving; NSString *cardSize;
     HushPanel *dragged;                                 // the window you are dragging right now
-    NSPoint dragFrom;
+    NSArray *refused; NSTimeInterval refusedAt;         // where the last drop was pushed away from
     NSTimer *placeTimer; HushDrag *panelDrag;
     NSTimer *ticker, *focusTimer, *sysTimer, *restTimer;
     NSMutableDictionary *baseTables;                    // display id -> the calibration that was there before Hush
@@ -564,7 +580,7 @@ static OSStatus HotKey(EventHandlerCallRef next, EventRef ev, void *ctx);
     web = [self webIn:root page:@"ui"];
     HushDrag *drag = [[HushDrag alloc] initWithFrame:NSMakeRect(0, z.height - 50, 170, 50)];
     drag.autoresizingMask = NSViewMinYMargin; [root addSubview:drag]; panelDrag = drag;
-    __weak Hush *me = self; drag.onDrag = ^{ [me dragStarted:NO]; };
+    __weak Hush *me = self; drag.onDrag = ^BOOL { return [me dragStarted:NO]; }; drag.onDrop = ^{ [me dropped]; };
     panel.contentView = root;
 }
 - (void)layoutPanel { [self layoutPanelOn:panel.visible ? (panel.screen ?: [self iconScreen]) : pinned ? [self homeFor:panel] : [self iconScreen]]; }
@@ -639,10 +655,12 @@ static OSStatus HotKey(EventHandlerCallRef next, EventRef ev, void *ctx);
         cardWeb = [self webIn:root page:@"card"];
         HushDrag *drag = [[HushDrag alloc] initWithFrame:NSMakeRect(0, 44, z.width, z.height - 44)];   // everything above the button bar
         drag.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable; [root addSubview:drag];
-        __weak Hush *me = self; drag.onDouble = ^{ [me toggleCardBig]; }; drag.onDrag = ^{ [me dragStarted:YES]; };
+        __weak Hush *me = self; drag.onDouble = ^{ [me toggleCardBig]; }; drag.onDrag = ^BOOL { return [me dragStarted:YES]; }; drag.onDrop = ^{ [me dropped]; };
         cardWin.contentView = root;
-        placeTimer = [NSTimer scheduledTimerWithTimeInterval:15 target:self selector:@selector(placeAll) userInfo:nil repeats:YES];   // widgets come and go
-        placeTimer.tolerance = 5;
+        placeTimer = [NSTimer scheduledTimerWithTimeInterval:5 target:self selector:@selector(placeAll) userInfo:nil repeats:YES];   // widgets come and go
+        placeTimer.tolerance = 2;
+        // letting go of the mouse elsewhere may have dropped a widget on the card (mouse events need no permission)
+        [NSEvent addGlobalMonitorForEventsMatchingMask:NSEventMaskLeftMouseUp handler:^(NSEvent *e) { [me placeSoon:0.05]; [me performSelector:@selector(placeAll) withObject:nil afterDelay:0.6]; }];
     }
     cardWin.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorStationary | NSWindowCollectionBehaviorIgnoresCycle;
     if (!cardBig) { cardWin.level = [self cardLevel]; [self placeCard]; }
@@ -681,7 +699,7 @@ static OSStatus HotKey(EventHandlerCallRef next, EventRef ev, void *ctx);
 }
 - (void)rememberSpot:(NSWindow *)w {
     NSScreen *s = w.screen ?: [NSScreen mainScreen];
-    [self saveSpot:w.frame kind:[self kindOf:w] on:s]; [self allowUnder:w on:s];
+    [self saveSpot:w.frame kind:[self kindOf:w] on:s]; [self allow:[self parse:@"touching" with:@{ @"r": [self list:w.frame], @"avoid": [self widgetsAnd:w] }] for:w on:s];
 }
 - (void)adoptOldSpot {   // version 1.0 kept one top left corner for all displays
     NSUserDefaults *u = [NSUserDefaults standardUserDefaults]; NSString *old = [u stringForKey:@"cardSpot"]; if (!old) return;
@@ -708,13 +726,14 @@ static OSStatus HotKey(EventHandlerCallRef next, EventRef ev, void *ctx);
     }
     return out;
 }
-- (NSRect)fit:(NSSize)z min:(double)minW window:(NSWindow *)w on:(NSScreen *)s avoid:(NSArray *)avoid {
-    NSRect v = s.visibleFrame; NSArray *spot = [self spotFor:w on:s];
-    NSDictionary *q = @{ @"v": @[@(v.origin.x), @(v.origin.y), @(v.size.width), @(v.size.height)], @"w": @(z.width), @"h": @(z.height), @"min": @(minW), @"spot": spot ?: (w == panel ? @[@0.98, @0.98] : @[@0.02, @0.96]), @"avoid": avoid, @"allow": [self allowedFor:w on:s] };
-    NSString *out = [[js[@"E"][@"fit"] callWithArguments:@[JSONText(q)]] toString];
-    NSArray *a = [NSJSONSerialization JSONObjectWithData:[out dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
-    if (![a isKindOfClass:[NSArray class]] || a.count != 4) return NSMakeRect(v.origin.x + 12, NSMaxY(v) - z.height - 12, z.width, z.height);
-    return NSMakeRect([a[0] doubleValue], [a[1] doubleValue], [a[2] doubleValue], [a[3] doubleValue]);
+- (NSDictionary *)query:(NSSize)z min:(double)minW window:(NSWindow *)w on:(NSScreen *)s {
+    return @{ @"v": [self list:s.visibleFrame], @"w": @(z.width), @"h": @(z.height), @"min": @(minW), @"avoid": [self widgetsAnd:w], @"allow": [self allowedFor:w on:s],
+              @"spot": [self spotFor:w on:s] ?: (w == panel ? @[@0.98, @0.98] : @[@0.02, @0.96]) };
+}
+- (NSRect)rect:(NSArray *)a { return NSMakeRect([a[0] doubleValue], [a[1] doubleValue], [a[2] doubleValue], [a[3] doubleValue]); }
+- (NSRect)fit:(NSSize)z min:(double)minW window:(NSWindow *)w on:(NSScreen *)s {
+    NSArray *a = [self parse:@"fit" with:[self query:z min:minW window:w on:s]]; NSRect v = s.visibleFrame;
+    return [a isKindOfClass:[NSArray class]] && a.count == 4 ? [self rect:a] : NSMakeRect(v.origin.x + 12, NSMaxY(v) - z.height - 12, z.width, z.height);
 }
 - (NSArray *)widgetsAnd:(NSWindow *)w {   // the pinned panel also keeps off the quote card
     NSArray *a = [self widgetFrames]; NSRect c = cardWin.frame;
@@ -727,11 +746,13 @@ static OSStatus HotKey(EventHandlerCallRef next, EventRef ev, void *ctx);
     for (NSArray *r in a) if (r.count == 4) [out addObject:@[@([r[0] doubleValue] + s.frame.origin.x), @([r[1] doubleValue] + s.frame.origin.y), r[2], r[3]]];
     return out;
 }
-- (void)allowUnder:(NSWindow *)w on:(NSScreen *)s {
-    NSSize z = w == panel ? [self panelSizeOn:s] : [self cardSizeOn:s];
-    NSRect f = [self fit:z min:z.width window:w on:s avoid:@[]];   // exactly where the drop asks for, at this screen's size
-    NSString *out = [[js[@"E"][@"touching"] callWithArguments:@[JSONText(@{ @"r": @[@(f.origin.x), @(f.origin.y), @(f.size.width), @(f.size.height)], @"avoid": [self widgetsAnd:w] })]] toString];
-    NSArray *hits = [NSJSONSerialization JSONObjectWithData:[out dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil]; NSMutableArray *rel = [NSMutableArray array];
+- (NSArray *)list:(NSRect)r { return @[@(r.origin.x), @(r.origin.y), @(r.size.width), @(r.size.height)]; }
+- (id)parse:(NSString *)fn with:(NSDictionary *)q {
+    NSString *out = [[js[@"E"][fn] callWithArguments:@[JSONText(q)]] toString];
+    return [NSJSONSerialization JSONObjectWithData:[out dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
+}
+- (void)allow:(id)hits for:(NSWindow *)w on:(NSScreen *)s {
+    NSMutableArray *rel = [NSMutableArray array];
     if ([hits isKindOfClass:[NSArray class]]) for (NSArray *r in hits) [rel addObject:@[@([r[0] doubleValue] - s.frame.origin.x), @([r[1] doubleValue] - s.frame.origin.y), r[2], r[3]]];
     NSUserDefaults *u = [NSUserDefaults standardUserDefaults]; NSString *key = [@"allow." stringByAppendingString:[self kindOf:w]];
     NSMutableDictionary *d = [NSMutableDictionary dictionaryWithDictionary:[u dictionaryForKey:key] ?: @{}];
@@ -741,27 +762,43 @@ static OSStatus HotKey(EventHandlerCallRef next, EventRef ev, void *ctx);
 - (void)placeCard {
     if (!cardWin || cardBig || dragged) return;
     NSScreen *s = [self homeFor:cardWin];
-    [self move:cardWin to:[self fit:[self cardSizeOn:s] min:280 window:cardWin on:s avoid:[self widgetsAnd:cardWin]]];
+    [self move:cardWin to:[self fit:[self cardSizeOn:s] min:280 window:cardWin on:s]];
 }
 - (void)placePanel {
     if (!panel || !pinned || dragged) return;
     NSScreen *s = [self homeFor:panel]; [self layoutPanelOn:s];
     NSSize z = [self panelSizeOn:s];
-    [self move:panel to:[self fit:z min:z.width window:panel on:s avoid:[self widgetsAnd:panel]]];
+    [self move:panel to:[self fit:z min:z.width window:panel on:s]];
 }
 - (void)placeAll { if (cardWin.visible) [self placeCard]; if (panel.visible && pinned) [self placePanel]; }
 
-- (void)dragStarted:(BOOL)card { if (card && cardBig) return; dragged = card ? cardWin : panel; dragFrom = dragged.frame.origin; [self performSelector:@selector(dropped) withObject:nil afterDelay:0.2]; }
-- (void)dropped {
-    if ([NSEvent pressedMouseButtons] & 1) { [self performSelector:@selector(dropped) withObject:nil afterDelay:0.1]; return; }
-    HushPanel *w = dragged; dragged = nil; if (!w) return;
-    if ((w == panel && !pinned) || (w == cardWin && cardBig) || NSEqualPoints(w.frame.origin, dragFrom)) return;   // a click is not a move
-    [self rememberSpot:w]; [self placeAll];   // resize for this screen; it stays exactly where you put it
+- (void)placeSoon:(double)wait {
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(placeAll) object:nil];
+    [self performSelector:@selector(placeAll) withObject:nil afterDelay:wait];
+}
+- (BOOL)dragStarted:(BOOL)card { if (card && cardBig) return NO; dragged = card ? cardWin : panel; return YES; }
+- (void)dropped {   // runs the moment you let go
+    HushPanel *w = dragged; dragged = nil;
+    if (!w || (w == panel && !pinned)) return;
+    NSPoint m = [NSEvent mouseLocation]; NSScreen *s = w.screen ?: [NSScreen mainScreen];
+    for (NSScreen *o in [NSScreen screens]) if (NSPointInRect(m, o.frame)) s = o;   // the screen the pointer is on, not the one with the larger share
+    [self saveSpot:w.frame kind:[self kindOf:w] on:s];
+    if (w == panel) [self layoutPanelOn:s];
+    NSSize z = w == panel ? [self panelSizeOn:s] : [self cardSizeOn:s];
+    NSMutableDictionary *q = [[self query:z min:w == panel ? z.width : 280 window:w on:s] mutableCopy];
+    if (refused && [NSDate timeIntervalSinceReferenceDate] - refusedAt < 20) q[@"last"] = refused;
+    NSDictionary *a = [self parse:@"drop" with:q];
+    if (![a isKindOfClass:[NSDictionary class]]) return;
+    NSRect to = [self rect:a[@"to"]];
+    [self allow:a[@"allow"] for:w on:s];
+    refused = [a[@"refused"] isKindOfClass:[NSArray class]] ? a[@"refused"] : nil; refusedAt = [NSDate timeIntervalSinceReferenceDate];
+    if (NSEqualSizes(to.size, z)) [self saveSpot:to kind:[self kindOf:w] on:s];
+    [self move:w to:to];
+    if (w == cardWin && panel.visible && pinned) [self placePanel];
 }
 - (void)windowDidMove:(NSNotification *)n {   // moved by macOS, not by you or us: put it back once things settle
     if (moving || dragged || cardBig || (n.object == panel && !pinned)) return;
-    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(placeAll) object:nil];
-    [self performSelector:@selector(placeAll) withObject:nil afterDelay:1];
+    [self placeSoon:0.4];
 }
 
 // ---------------------------------------------------------------- global shortcuts (control + option + command + key)
