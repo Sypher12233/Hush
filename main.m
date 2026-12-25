@@ -276,6 +276,17 @@ static NSString *JSONText(id o) {
 }
 static CGDirectDisplayID ScreenID(NSScreen *s) { return [[[s deviceDescription] objectForKey:@"NSScreenNumber"] unsignedIntValue]; }
 
+// the parts of a that b does not cover, moved so that o is the origin
+static void AddWithout(CGMutablePathRef p, NSRect a, NSRect b, NSPoint o) {
+    if (a.size.width < 0.5 || a.size.height < 0.5) return;
+    NSRect c = NSIntersectionRect(a, b), part[4] = { a };
+    int n = 1;
+    if (!NSIsEmptyRect(c)) {
+        part[0] = NSMakeRect(NSMinX(a), NSMinY(a), NSMinX(c) - NSMinX(a), a.size.height); part[1] = NSMakeRect(NSMaxX(c), NSMinY(a), NSMaxX(a) - NSMaxX(c), a.size.height);
+        part[2] = NSMakeRect(NSMinX(c), NSMinY(a), c.size.width, NSMinY(c) - NSMinY(a)); part[3] = NSMakeRect(NSMinX(c), NSMaxY(c), c.size.width, NSMaxY(a) - NSMaxY(c)); n = 4;
+    }
+    for (int i = 0; i < n; i++) if (part[i].size.width > 0 && part[i].size.height > 0) CGPathAddRect(p, NULL, CGRectOffset(part[i], -o.x, -o.y));
+}
 static NSWindow *Overlay(NSScreen *s, NSInteger level) {
     NSWindow *w = [[NSWindow alloc] initWithContentRect:s.frame styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
     w.releasedWhenClosed = NO; w.opaque = NO; w.hasShadow = NO; w.backgroundColor = [NSColor clearColor];
@@ -304,10 +315,10 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
     NSTimer *placeTimer; HushDrag *panelDrag;
     NSTimer *ticker, *focusTimer, *sysTimer, *restTimer;
     NSMutableDictionary *baseTables;                    // display id -> the calibration that was there before Hush
-    NSMutableDictionary *filterWins, *focusWins;        // display id -> window
+    NSMutableDictionary *filterWins, *focusWins, *underWins;   // display id -> window. underWins: the dark layer right behind the active window
     NSMutableArray *restWins, *restLabels;
     NSString *focusMode, *focusBuilt; double focusStrength, focusSize, aroundK; NSArray *aroundIds; NSNumber *revealed; id focusScroll, focusScrollOwn; double focusSum;
-    NSPoint lastMouse; NSRect lastFront; int focusFrame;
+    NSPoint lastMouse; int stackTries; NSInteger stackFront, stackFailed;
     BOOL webReady, pinned, mini, grayByUs, darkByUs; int restLeft;
     double scrollSum; NSTimeInterval closedAt;
     NSURL *savePath, *runMark;
@@ -319,7 +330,7 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
 }
 
 - (void)applicationDidFinishLaunching:(NSNotification *)n {
-    baseTables = [NSMutableDictionary dictionary]; filterWins = [NSMutableDictionary dictionary]; focusWins = [NSMutableDictionary dictionary];
+    baseTables = [NSMutableDictionary dictionary]; filterWins = [NSMutableDictionary dictionary]; focusWins = [NSMutableDictionary dictionary]; underWins = [NSMutableDictionary dictionary];
     restWins = [NSMutableArray array]; restLabels = [NSMutableArray array]; focusMode = @"off"; aroundK = 1;
     screens = [NSMutableArray array]; pending = [NSMutableDictionary dictionary]; mutedAt = [NSMutableDictionary dictionary]; softDim = [NSMutableDictionary dictionary];
     ddc = dispatch_queue_create("hush.ddc", DISPATCH_QUEUE_SERIAL);
@@ -514,16 +525,17 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
 - (void)setupFocus {
     BOOL same = focusTimer && [focusBuilt isEqualToString:focusMode] && focusWins.count == [NSScreen screens].count;
     for (NSScreen *s in [NSScreen screens]) { NSWindow *w = focusWins[@(ScreenID(s))]; if (!w || !NSEqualRects(w.frame, s.frame)) same = NO; }
-    lastMouse = NSMakePoint(-1, -1); lastFront = NSMakeRect(-1, -1, 0, 0); focusFrame = 0;
+    lastMouse = NSMakePoint(-1, -1);
     if (same) { [self paintFocus:NO]; [self moveFocus]; return; }   // only a slider moved
     [focusTimer invalidate]; focusTimer = nil; focusBuilt = focusMode; revealed = nil; [self watchFocusScroll:![focusMode isEqualToString:@"off"]];
-    NSArray *old = [focusWins allValues]; [focusWins removeAllObjects];
+    NSArray *old = [[focusWins allValues] arrayByAddingObjectsFromArray:[underWins allValues]]; [focusWins removeAllObjects]; [underWins removeAllObjects];
+    stackTries = 0; stackFront = stackFailed = 0;
     if ([focusMode isEqualToString:@"off"]) { for (NSWindow *w in old) [w orderOut:nil]; return; }
     for (NSScreen *s in [NSScreen screens]) {
         NSWindow *w = Overlay(s, NSStatusWindowLevel);
         NSView *v = w.contentView; v.wantsLayer = YES;
         CALayer *l;
-        if ([focusMode isEqualToString:@"window"]) { CAShapeLayer *sh = [CAShapeLayer layer]; sh.fillRule = kCAFillRuleEvenOdd; l = sh; }
+        if ([focusMode isEqualToString:@"window"]) { l = [CAShapeLayer layer]; underWins[@(ScreenID(s))] = [self underOn:s]; }
         else {
             CAGradientLayer *g = [CAGradientLayer layer];
             if ([focusMode isEqualToString:@"spot"]) { g.type = kCAGradientLayerRadial; g.locations = @[@0, @0.7, @1]; }
@@ -538,8 +550,18 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
     for (NSNumber *k in focusWins) [focusWins[k] orderFrontRegardless];
     // the old ones go a moment later, so a brighter focus never shows on the whole screen in between
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ for (NSWindow *w in old) [w orderOut:nil]; });
-    focusTimer = [NSTimer timerWithTimeInterval:([focusMode isEqualToString:@"window"] ? 0.12 : 1.0 / 60) target:self selector:@selector(moveFocus) userInfo:nil repeats:YES];
+    [self focusEvery:[focusMode isEqualToString:@"window"] ? 0.06 : 1.0 / 60];
+}
+- (void)focusEvery:(double)t {
+    if (focusTimer && fabs(focusTimer.timeInterval - t) < 0.001) return;
+    [focusTimer invalidate];
+    focusTimer = [NSTimer timerWithTimeInterval:t target:self selector:@selector(moveFocus) userInfo:nil repeats:YES];
     [[NSRunLoop mainRunLoop] addTimer:focusTimer forMode:NSRunLoopCommonModes];
+}
+- (NSWindow *)underOn:(NSScreen *)s {
+    NSWindow *w = Overlay(s, NSNormalWindowLevel); w.contentView.wantsLayer = YES;
+    CALayer *l = [CALayer layer]; l.frame = CGRectMake(0, 0, s.frame.size.width, s.frame.size.height);
+    [w.contentView.layer addSublayer:l]; return w;
 }
 - (void)paintFocus:(BOOL)softly {   // how dark the surroundings are: the slider, plus whatever the engine took off the scene to brighten the focus
     [CATransaction begin]; [CATransaction setDisableActions:!softly]; [CATransaction setAnimationDuration:0.25];
@@ -548,7 +570,7 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
         double dim = [revealed isEqual:k] ? MIN(focusStrength, 0.2) : focusStrength;
         double alpha = 1 - (1 - dim) * ([aroundIds containsObject:k] ? aroundK : 1);
         id dark = (__bridge id)[[NSColor colorWithWhite:0 alpha:alpha] CGColor], none = (__bridge id)[[NSColor colorWithWhite:0 alpha:0] CGColor];
-        if ([focusBuilt isEqualToString:@"window"]) ((CAShapeLayer *)l).fillColor = (__bridge CGColorRef)dark;
+        if ([focusBuilt isEqualToString:@"window"]) { ((CAShapeLayer *)l).fillColor = (__bridge CGColorRef)dark; CALayer *u = [((NSWindow *)underWins[k]).contentView.layer.sublayers lastObject]; u.backgroundColor = (__bridge CGColorRef)dark; }
         else ((CAGradientLayer *)l).colors = [focusBuilt isEqualToString:@"spot"] ? @[none, none, dark] : @[dark, dark, none, none, dark, dark];
     }
     [CATransaction commit];
@@ -594,21 +616,82 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
     return NSZeroRect;
 }
 
+// Window mode. The dark layer sits directly behind the active window, so macOS moves the window over it with no lag.
+// What floats above ordinary windows (menu bar, Dock, floating windows of other apps) is darkened by a second layer on top.
+// If macOS does not keep the first layer in place, the top layer covers everything and has a hole that follows the window.
+- (void)followWindow {
+    pid_t pid = [[[NSWorkspace sharedWorkspace] frontmostApplication] processIdentifier];
+    NSMutableSet *ours = [NSMutableSet set]; for (NSNumber *k in underWins) [ours addObject:@([underWins[k] windowNumber])];
+    NSArray *list = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
+    double top = [[[NSScreen screens] firstObject] frame].size.height;   // CG counts from the top, AppKit from the bottom
+    NSInteger front = 0; NSRect fr = NSZeroRect; NSUInteger seen = 0; BOOL placed = YES;
+    NSMutableArray *floats = [NSMutableArray array];
+    for (NSDictionary *w in list) {   // front to back
+        int layer = [w[(__bridge NSString *)kCGWindowLayer] intValue], owner = [w[(__bridge NSString *)kCGWindowOwnerPID] intValue];
+        CGRect r; if (layer < 0 || layer > 10 || !CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)w[(__bridge NSString *)kCGWindowBounds], &r)) continue;
+        NSRect f = NSMakeRect(r.origin.x, top - r.origin.y - r.size.height, r.size.width, r.size.height);
+        BOOL clear = [w[(__bridge NSString *)kCGWindowAlpha] doubleValue] < 0.05;
+        if (layer > 0) { if (owner != pid && !clear) [floats addObject:[NSValue valueWithRect:f]]; continue; }
+        NSNumber *no = w[(__bridge NSString *)kCGWindowNumber];
+        if ([ours containsObject:no]) { seen++; if (!front) placed = NO; continue; }   // the layer must not cover the active window
+        if (!front && owner == pid && r.size.width >= 80 && r.size.height >= 60) { front = [no integerValue]; fr = f; continue; }
+        if (!clear && front && seen < ours.count) placed = NO;                         // another window is still in front of the layer
+    }
+    if (front != stackFront) { stackFront = front; stackTries = 0; }
+    if (!front) placed = seen == ours.count && [self underIsFirst:list ours:ours];
+    BOOL hole = front && front == stackFailed;
+    if (!hole && seen == ours.count && placed) stackTries = 0;
+    else if (!hole) {
+        if (front && ++stackTries > 8) { stackFailed = front; hole = YES; }
+        else for (NSNumber *k in underWins) { if (front) [underWins[k] orderWindow:NSWindowBelow relativeTo:front]; else [underWins[k] orderFrontRegardless]; }
+    }
+    [CATransaction begin]; [CATransaction setDisableActions:YES];
+    for (NSScreen *s in [NSScreen screens]) {
+        NSWindow *w = focusWins[@(ScreenID(s))]; if (!w) continue;
+        NSRect f = w.frame, v = s.visibleFrame; CAShapeLayer *l = (CAShapeLayer *)[w.contentView.layer.sublayers lastObject];
+        CGMutablePathRef p = CGPathCreateMutable();
+        if (hole) {
+            CGRect all = CGRectMake(0, 0, f.size.width, f.size.height), h = CGRectIntersection(CGRectOffset(fr, -f.origin.x, -f.origin.y), all);
+            CGPathAddRect(p, NULL, all); if (!CGRectIsEmpty(h) && h.size.width > 30 && h.size.height > 30) CGPathAddRoundedRect(p, NULL, h, 11, 11);
+        } else {
+            NSRect edge[4] = { NSMakeRect(NSMinX(f), NSMaxY(v), f.size.width, NSMaxY(f) - NSMaxY(v)), NSMakeRect(NSMinX(f), NSMinY(f), f.size.width, NSMinY(v) - NSMinY(f)),   // menu bar, Dock below
+                NSMakeRect(NSMinX(f), NSMinY(v), NSMinX(v) - NSMinX(f), v.size.height), NSMakeRect(NSMaxX(v), NSMinY(v), NSMaxX(f) - NSMaxX(v), v.size.height) };        // Dock at a side
+            for (int i = 0; i < 4; i++) AddWithout(p, edge[i], fr, f.origin);
+            for (NSValue *o in floats) {
+                NSRect r = o.rectValue; if (!NSIntersectsRect(r, f) || r.size.width > f.size.width * 0.8 || r.size.height > f.size.height * 0.8) continue;   // that big, it is an invisible helper window
+                CGRect q = CGRectOffset(r, -f.origin.x, -f.origin.y); double c = MIN(10, MIN(q.size.width, q.size.height) / 2); CGPathAddRoundedRect(p, NULL, q, c, c);
+            }
+        }
+        l.fillRule = hole ? kCAFillRuleEvenOdd : kCAFillRuleNonZero;
+        if (!l.path || !CGPathEqualToPath(l.path, p)) l.path = p;
+        CGPathRelease(p);
+        CALayer *u = [((NSWindow *)underWins[@(ScreenID(s))]).contentView.layer.sublayers lastObject]; CGRect in = CGRectOffset(v, -f.origin.x, -f.origin.y);   // the edges belong to the top layer, never darkened twice
+        if (!CGRectEqualToRect(u.frame, in)) u.frame = in;
+    }
+    [CATransaction commit];
+    if (hole && seen) { [CATransaction flush]; for (NSNumber *k in underWins) [underWins[k] orderOut:nil]; }
+    [self focusEvery:hole ? 1.0 / 60 : 0.06];
+}
+- (BOOL)underIsFirst:(NSArray *)list ours:(NSSet *)ours {   // no active window: the layer goes over every ordinary window
+    NSUInteger n = 0;
+    for (NSDictionary *w in list) {
+        if ([w[(__bridge NSString *)kCGWindowLayer] intValue] != 0 || [w[(__bridge NSString *)kCGWindowAlpha] doubleValue] < 0.05) continue;
+        if (![ours containsObject:w[(__bridge NSString *)kCGWindowNumber]]) return n == ours.count;
+        n++;
+    }
+    return YES;
+}
+
 - (void)moveFocus {
-    BOOL win = [focusMode isEqualToString:@"window"], spot = [focusMode isEqualToString:@"spot"];
-    NSPoint m = [NSEvent mouseLocation]; NSRect fr = NSZeroRect; [self revealAt:m];
-    if (win) { fr = [self frontWindow]; if (NSEqualRects(fr, lastFront)) return; lastFront = fr; }
-    else { if (NSEqualPoints(m, lastMouse)) return; lastMouse = m; }
+    BOOL spot = [focusMode isEqualToString:@"spot"];
+    NSPoint m = [NSEvent mouseLocation]; [self revealAt:m];
+    if ([focusMode isEqualToString:@"window"]) { [self followWindow]; return; }
+    if (NSEqualPoints(m, lastMouse)) return; lastMouse = m;
     [CATransaction begin]; [CATransaction setDisableActions:YES];
     for (NSNumber *k in focusWins) {
         NSWindow *w = focusWins[k]; NSRect f = w.frame; CALayer *l = [w.contentView.layer.sublayers lastObject];
         double H = f.size.height, W = f.size.width, x = m.x - f.origin.x, y = m.y - f.origin.y;
-        if (win) {
-            CGMutablePathRef p = CGPathCreateMutable(); CGPathAddRect(p, NULL, CGRectMake(0, 0, W, H));
-            CGRect hole = CGRectIntersection(CGRectMake(fr.origin.x - f.origin.x, fr.origin.y - f.origin.y, fr.size.width, fr.size.height), CGRectMake(0, 0, W, H));
-            if (!CGRectIsEmpty(hole) && hole.size.width > 30 && hole.size.height > 30) CGPathAddRoundedRect(p, NULL, hole, 11, 11);
-            ((CAShapeLayer *)l).path = p; CGPathRelease(p);
-        } else if (spot) {
+        if (spot) {
             double rad = 90 + focusSize * 420; CAGradientLayer *g = (CAGradientLayer *)l;
             g.startPoint = CGPointMake(x / W, y / H); g.endPoint = CGPointMake((x + rad) / W, (y + rad) / H);
         } else {
@@ -683,7 +766,7 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
 }
 - (void)frontChanged:(NSNotification *)n {
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(appSwitched) object:nil]; [self performSelector:@selector(appSwitched) withObject:nil afterDelay:0.25];
-    [self sendFront:n.userInfo[NSWorkspaceApplicationKey]];
+    [self sendFront:n.userInfo[NSWorkspaceApplicationKey]]; if ([focusBuilt isEqualToString:@"window"]) [self moveFocus];
 }
 - (void)sendApps {
     NSMutableArray *l = [NSMutableArray array];
@@ -805,7 +888,7 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
     return [self screenAt:[NSEvent mouseLocation]];
 }
 - (void)useScreen:(CGDirectDisplayID)d { if (!d || d == focusScreen) return; focusScreen = d; if (panel.visible) [self sendScreens]; }
-- (void)clickedSomewhere { clickedAt = [NSDate timeIntervalSinceReferenceDate]; [self useScreen:[self screenAt:[NSEvent mouseLocation]]]; }
+- (void)clickedSomewhere { if ([focusBuilt isEqualToString:@"window"]) { [self performSelector:@selector(moveFocus) withObject:nil afterDelay:0.02]; } clickedAt = [NSDate timeIntervalSinceReferenceDate]; [self useScreen:[self screenAt:[NSEvent mouseLocation]]]; }
 - (void)appSwitched {
     if ([NSDate timeIntervalSinceReferenceDate] - clickedAt < 0.8) return;   // it came from a click, which already says which screen
     NSRect f = [self frontWindow]; if (!NSIsEmptyRect(f)) [self useScreen:[self screenAt:NSMakePoint(NSMidX(f), NSMidY(f))]];
