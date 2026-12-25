@@ -331,7 +331,7 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
     NSMutableArray *restWins, *restLabels;
     NSString *focusMode, *focusBuilt; double focusStrength, focusSize, aroundK; NSArray *aroundIds; NSNumber *revealed; id focusScroll, focusScrollOwn; double focusSum;
     NSPoint lastMouse; NSInteger stackFront; NSMutableDictionary *stackTries; NSMutableSet *holed;   // holed: displays where macOS does not keep the dark layer in place, so the top layer has a hole instead
-    NSNumber *litDock, *litSide, *wideDock, *fadeDock, *fadeSide; NSTimeInterval dockFade, sideFade; NSNumber *litDesk, *fadeDesk; NSTimeInterval deskFade, widgetsAt; NSArray *widgets; int widgetLevel;   // lit: the screen whose Dock or Stage Manager apps the pointer is on
+    NSNumber *litDock, *litSide, *wideDock, *fadeDock, *fadeSide; NSTimeInterval dockFade, sideFade; NSNumber *litDesk, *fadeDesk; NSTimeInterval deskFade, widgetsAt, deskSince; BOOL deskBare; NSArray *widgets; int widgetLevel;   // lit: the screen whose Dock or Stage Manager apps the pointer is on
     BOOL webReady, pinned, mini, grayByUs, darkByUs; int restLeft;
     double scrollSum; NSTimeInterval closedAt;
     NSURL *savePath, *runMark;
@@ -685,7 +685,7 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
 - (void)lightWidgets:(NSNumber *)k {
     if (k == litDesk || [k isEqual:litDesk]) return;
     if (litDesk) { fadeDesk = litDesk; deskFade = [NSDate timeIntervalSinceReferenceDate] + 0.3; }
-    litDesk = k; widgetsAt = 0; [self paintFocus:YES];
+    litDesk = k; widgetsAt = 0; deskSince = [NSDate timeIntervalSinceReferenceDate]; deskBare = NO; [self paintFocus:YES];
 }
 - (void)noteClick:(NSPoint)m {
     NSNumber *k = nil; for (NSScreen *s in [NSScreen screens]) if (NSPointInRect(m, s.visibleFrame)) k = @(ScreenID(s));
@@ -762,6 +762,11 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
     if (front) for (NSNumber *k in underWins) { NSRect c = NSIntersectionRect(fr, [underWins[k] frame]); double area = c.size.width * c.size.height; if (area > most) { most = area; home = k; } }
     NSMutableSet *with = [NSMutableSet set];   // displays that show the active window. With separate Spaces that is only one, even when it reaches over the edge
     for (NSNumber *k in underWins) if ([k isEqual:home] || (front && ![NSScreen screensHaveSeparateSpaces] && NSIntersectsRect(fr, [underWins[k] frame]))) [with addObject:k];
+    // Do not wait to be told that an app came back: a second click on the desktop returns the windows without any other click.
+    if (litDesk && [NSDate timeIntervalSinceReferenceDate] - deskSince > 0.7) {   // macOS needs a moment to hand over to Finder, which owns the desktop
+        BOOL finder = [[[[NSWorkspace sharedWorkspace] frontmostApplication] bundleIdentifier] isEqualToString:@"com.apple.finder"], bare = ![with containsObject:litDesk];
+        if (!finder || (deskBare && !bare)) [self lightWidgets:nil]; else deskBare = bare;   // another app is active, or a Finder window came back
+    }
     if (front != stackFront) { stackFront = front; [stackTries removeAllObjects]; }
     for (NSNumber *k in underWins) {
         BOOL here = [with containsObject:k], ok = [seen containsObject:k] && ![late containsObject:k] && ![(here ? above : early) containsObject:k]; NSWindow *u = underWins[k];
@@ -918,7 +923,7 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
 - (void)frontChanged:(NSNotification *)n {
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(appSwitched) object:nil]; [self performSelector:@selector(appSwitched) withObject:nil afterDelay:0.25];
     NSRunningApplication *now = n.userInfo[NSWorkspaceApplicationKey]; [self sendFront:now];
-    if ([focusBuilt isEqualToString:@"window"]) { if (![now.bundleIdentifier isEqualToString:@"com.apple.finder"]) [self lightWidgets:nil]; [self moveFocus]; }   // the desktop belongs to Finder
+    if ([focusBuilt isEqualToString:@"window"]) [self moveFocus];
 }
 - (void)sendApps {
     NSMutableArray *l = [NSMutableArray array];
