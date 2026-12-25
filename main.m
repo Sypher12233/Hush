@@ -685,6 +685,7 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
 - (void)lightWidgets:(NSNumber *)k {
     if (k == litDesk || [k isEqual:litDesk]) return;
     if (litDesk) { fadeDesk = litDesk; deskFade = [NSDate timeIntervalSinceReferenceDate] + 0.3; }
+    if (k) widgetLevel = CGWindowLevelForKey(kCGDesktopIconWindowLevelKey) + 1;   // where the quote card is. Only ever lowered while lit, so the layer behind never jumps in front of a widget
     litDesk = k; widgetsAt = 0; deskSince = [NSDate timeIntervalSinceReferenceDate]; deskBare = NO; [self paintFocus:YES];
 }
 - (void)noteClick:(NSPoint)m {
@@ -704,12 +705,9 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
 // The parts of the widgets that no window covers
 - (CGPathRef)widgetPathOn:(NSScreen *)s behind:(NSArray *)windows CF_RETURNS_RETAINED {
     NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate]; NSRect f = s.frame; CGPathRef p = CGPathCreateMutable();
-    if (now - widgetsAt > 1) {
-        widgetsAt = now; NSArray *found = [self widgetFrames]; NSRect c = cardWin.frame;
-        BOOL card = cardWin.visible && !cardBig && !cardTop; if (card) widgetLevel = MIN(widgetLevel, (int)cardWin.level);
-        widgets = card ? [found arrayByAddingObject:@[@(c.origin.x), @(c.origin.y), @(c.size.width), @(c.size.height)]] : found;   // the quote card is one of them
-    }
-    for (NSArray *o in widgets) {
+    if (now - widgetsAt > 0.3) { widgetsAt = now; widgets = [self widgetFrames:&widgetLevel]; }
+    NSRect c = cardWin.frame; NSArray *all = cardWin.visible && !cardBig && !cardTop ? [widgets arrayByAddingObject:@[@(c.origin.x), @(c.origin.y), @(c.size.width), @(c.size.height)]] : widgets;   // the quote card is one of them
+    for (NSArray *o in all) {
         NSRect r = NSIntersectionRect(NSIntegralRect([self rect:o]), s.visibleFrame); if (NSIsEmptyRect(r)) continue;
         CGPathRef one = CGPathCreateWithRect(CGRectOffset(r, -f.origin.x, -f.origin.y), NULL); p = Combine(pJoin, p, one, NO); CGPathRelease(one);
     }
@@ -815,7 +813,8 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
         CGPathRef glow = CGPathCreateMutable(), none = CGPathCreateMutable(); NSWindow *desk = deskWins[k];
         if (pCut && pJoin && ([litDesk isEqual:k] || (now < deskFade && [fadeDesk isEqual:k]))) {
             CGPathRelease(glow); glow = [self widgetPathOn:s behind:plain]; rest = Combine(pCut, rest, glow, NO); if (hole) dark = Combine(pCut, dark, glow, YES);
-            desk.level = widgetLevel - 1; SetPath([desk.contentView.layer.sublayers lastObject], glow); if (!desk.visible) [desk orderFrontRegardless];
+            if (desk.level != widgetLevel - 1) desk.level = widgetLevel - 1;
+            SetPath([desk.contentView.layer.sublayers lastObject], glow); if (!desk.visible) [desk orderFrontRegardless];
         } else if (desk.visible) [desk orderOut:nil];
         if (hole) for (NSValue *o in panels) {   // Spotlight and the like float over everything and stay lit, whole
             NSRect r = o.rectValue; if (!NSIntersectsRect(r, f) || MIN(r.size.width, r.size.height) < 30 || r.size.width > f.size.width * 0.8 || r.size.height > f.size.height * 0.8) continue;
@@ -1392,8 +1391,8 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
 }
 
 // Desktop widgets are ordinary windows below level 0. Only their owner, level and frame are read, which needs no permission.
-- (NSArray *)widgetFrames {
-    widgetLevel = CGWindowLevelForKey(kCGDesktopIconWindowLevelKey) + 1; BOOL any = NO;   // the furthest back that a widget is
+- (NSArray *)widgetFrames { return [self widgetFrames:NULL]; }
+- (NSArray *)widgetFrames:(int *)lowest {   // lowest: lowered to the level of the widget furthest back
     NSMutableArray *out = [NSMutableArray array]; pid_t mine = [[NSProcessInfo processInfo] processIdentifier];
     double top = [[[NSScreen screens] firstObject] frame].size.height;
     NSArray *list = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, kCGNullWindowID));
@@ -1406,7 +1405,7 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
         if ([@[@"com.apple.finder", @"com.apple.dock", @"com.apple.WindowManager", @"com.apple.wallpaper.agent", @"com.apple.controlcenter", @"com.apple.systemuiserver"] containsObject:app ?: @""]) continue;   // desktop, Stage Manager and menu bar helpers
         NSRect a = NSMakeRect(r.origin.x, top - r.origin.y - r.size.height, r.size.width, r.size.height); BOOL backdrop = NO;
         for (NSScreen *s in [NSScreen screens]) if (NSIntersectsRect(a, s.frame) && (a.size.width > s.frame.size.width * 0.8 || a.size.height > s.frame.size.height * 0.8)) backdrop = YES;   // wallpaper or an invisible strip, no widget is this big
-        int layer = [w[(__bridge NSString *)kCGWindowLayer] intValue]; if (!backdrop) { widgetLevel = any ? MIN(widgetLevel, layer) : layer; any = YES; }
+        if (!backdrop && lowest) *lowest = MIN(*lowest, [w[(__bridge NSString *)kCGWindowLayer] intValue]);
         if (!backdrop) [out addObject:@[@(a.origin.x), @(a.origin.y), @(a.size.width), @(a.size.height)]];
     }
     return out;
