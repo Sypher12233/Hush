@@ -21,30 +21,57 @@ A macOS menu bar app for light-sensitive eyes, with a desktop card of quotes tha
 
 You need macOS 12 or later. Hush is made and used on macOS 27 with Apple silicon. Other versions and Intel Macs should work but are untested, so please [tell me](#feedback) how it goes.
 
+| | Do this |
+| --- | --- |
+| **You are new to Hush** | [Install it for the first time](#first-time) |
+| **You already have Hush** | [Update it](#update) |
+
+Both end with the same command, `bash Install.command`. The difference is the step before it: the first time you **download** Hush, and after that you **fetch the newest version** into the folder you already have.
+
+### First time
+
 1. Open **Terminal** and install Apple's free Command Line Tools. Skip this if you already have them.
    ```
    xcode-select --install
    ```
 2. Download Hush and build it on your Mac:
    ```
+   cd ~
    git clone https://github.com/Sypher12233/hush.git
    cd hush
    bash Install.command
    ```
 
+Keep the `hush` folder, because you need it to update. It is in your home folder.
+
 Hush opens with a short welcome page. Your screen stays as it is until you pick a look or press **Start**. It asks for no permissions. After that, it sits in your menu bar as a hazy sun. The app goes in the `Applications` folder inside your home folder.
 
-**Without git:** choose **Code > Download ZIP** on this page, unzip it, then run `bash ~/Downloads/hush-main/Install.command`. Use Terminal for this, because macOS blocks downloaded scripts that you double-click.
+### Update
 
-**Good first steps**
+Open **Terminal** and run:
+```
+cd ~/hush
+git pull
+bash Install.command
+```
+
+- You don't need to quit Hush first. It closes, updates and opens again by itself.
+- Your settings and logged hours are kept.
+- If you put the `hush` folder somewhere else, use its place instead of `~/hush`.
+- If you allowed Hush to use the brightness keys, macOS may ask you to [allow it again](#turn-on-one-at-a-time).
+
+### Without git
+
+This works for both installing and updating. Choose **Code > Download ZIP** on this page, unzip it, then run `bash ~/Downloads/hush-main/Install.command`. To update, delete the old `hush-main` folder and ZIP first, then do the same again. Use Terminal for this, because macOS blocks downloaded scripts that you double-click.
+
+### After installing
+
 - Click the menu bar icon and pick a scene. If the screen ever gets too dark, press ⌃⌥⌘O.
 - To follow sunrise and sunset, turn it on under **Auto** and enter your latitude and longitude. The default is Greenwich, London.
 - To start Hush with your Mac, turn on **Open Hush at login** under **Mac** (macOS 13 or later).
 - With more than one screen, see [brightness on several screens](#brightness-on-several-screens).
 
-**Update:** in the `hush` folder, run `git pull` and then `bash Install.command`. Your settings are kept.
-
-**Uninstall:** run `bash Uninstall.command`. This also deletes your settings and logged hours.
+**Uninstall:** in the `hush` folder, run `bash Uninstall.command`. This also deletes your settings and logged hours.
 
 ## Focus: keep one part of the screen bright
 
