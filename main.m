@@ -42,6 +42,8 @@ static bool (*pGetDark)(void);
 static void (*pSetDark)(bool);
 static bool (*pGetGray)(void);
 static void (*pSetGray)(bool);
+static void (*pDockRect)(CGRect *);
+static CGPathRef (*pCut)(CGPathRef, CGPathRef, bool), (*pJoin)(CGPathRef, CGPathRef, bool);
 static id nightShift, trueTone, keyLight;
 static unsigned long long keyID;
 
@@ -71,6 +73,9 @@ static void LoadSystemControls(void) {
         *(void **)&pGetGray = dlsym(ua, "UAGrayscaleIsEnabled");
         *(void **)&pSetGray = dlsym(ua, "UAGrayscaleSetEnabled");
     }
+    *(void **)&pDockRect = dlsym(RTLD_DEFAULT, "CoreDockGetRect");
+    *(void **)&pCut = dlsym(RTLD_DEFAULT, "CGPathCreateCopyBySubtractingPath");   // macOS 13 and later
+    *(void **)&pJoin = dlsym(RTLD_DEFAULT, "CGPathCreateCopyByUnioningPath");
     dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_LAZY);
     *(void **)&pAVCreate = dlsym(RTLD_DEFAULT, "IOAVServiceCreateWithService");
     *(void **)&pAVEdid = dlsym(RTLD_DEFAULT, "IOAVServiceCopyEDID");
@@ -276,6 +281,13 @@ static NSString *JSONText(id o) {
 }
 static CGDirectDisplayID ScreenID(NSScreen *s) { return [[[s deviceDescription] objectForKey:@"NSScreenNumber"] unsignedIntValue]; }
 
+static void SetPath(CAShapeLayer *l, CGPathRef p) { if (!l.path || !CGPathEqualToPath(l.path, p)) l.path = p; }
+// p without the shape, or p with it. Takes over p and hands back a path to release.
+static CGPathRef Combine(CGPathRef (*how)(CGPathRef, CGPathRef, bool), CGPathRef p, CGPathRef shape, BOOL evenOdd) {
+    CGPathRef r = how ? how(p, shape, evenOdd) : NULL; if (!r) return p;
+    CGPathRelease(p); return r;
+}
+static CGPathRef Rounded(CGRect r, double c) { c = MAX(0, MIN(c, MIN(r.size.width, r.size.height) / 2)); return CGPathCreateWithRoundedRect(r, c, c, NULL); }
 // the parts of a that b does not cover, moved so that o is the origin
 static void AddWithout(CGMutablePathRef p, NSRect a, NSRect b, NSPoint o) {
     if (a.size.width < 0.5 || a.size.height < 0.5) return;
@@ -318,7 +330,7 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
     NSMutableDictionary *filterWins, *focusWins, *underWins;   // display id -> window. underWins: the dark layer right behind the active window
     NSMutableArray *restWins, *restLabels;
     NSString *focusMode, *focusBuilt; double focusStrength, focusSize, aroundK; NSArray *aroundIds; NSNumber *revealed; id focusScroll, focusScrollOwn; double focusSum;
-    NSPoint lastMouse; int stackTries; NSInteger stackFront, stackFailed; NSNumber *litDock, *litSide; BOOL stage, stageRight; int stageTick;   // lit: the screen whose Dock or Stage Manager strip the pointer is on
+    NSPoint lastMouse; int stackTries; NSInteger stackFront, stackFailed; NSNumber *litDock, *litSide, *wideDock, *fadeDock, *fadeSide; NSTimeInterval dockFade, sideFade;   // lit: the screen whose Dock or Stage Manager apps the pointer is on
     BOOL webReady, pinned, mini, grayByUs, darkByUs; int restLeft;
     double scrollSum; NSTimeInterval closedAt;
     NSURL *savePath, *runMark;
@@ -529,7 +541,7 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
     if (same) { [self paintFocus:NO]; [self moveFocus]; return; }   // only a slider moved
     [focusTimer invalidate]; focusTimer = nil; focusBuilt = focusMode; revealed = nil; [self watchFocusScroll:![focusMode isEqualToString:@"off"]];
     NSArray *old = [[focusWins allValues] arrayByAddingObjectsFromArray:[underWins allValues]]; [focusWins removeAllObjects]; [underWins removeAllObjects];
-    stackTries = 0; stackFront = stackFailed = 0; litDock = litSide = nil; stageTick = 0;
+    stackTries = 0; stackFront = stackFailed = 0; litDock = litSide = wideDock = fadeDock = fadeSide = nil;
     if ([focusMode isEqualToString:@"off"]) { for (NSWindow *w in old) [w orderOut:nil]; return; }
     for (NSScreen *s in [NSScreen screens]) {
         NSWindow *w = Overlay(s, NSStatusWindowLevel);
@@ -560,20 +572,21 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
 }
 - (NSWindow *)underOn:(NSScreen *)s {
     NSWindow *w = Overlay(s, NSNormalWindowLevel); w.contentView.wantsLayer = YES;
-    CALayer *l = [CALayer layer]; l.frame = CGRectMake(0, 0, s.frame.size.width, s.frame.size.height);
-    [w.contentView.layer addSublayer:[CAGradientLayer layer]];   // the Stage Manager strip, on its own so it can light up
-    [w.contentView.layer addSublayer:l]; return w;
+    for (int i = 0; i < 2; i++) {   // first the patches over the Stage Manager apps, on their own so they can light up, then the rest
+        CALayer *l = [CAShapeLayer layer]; l.frame = CGRectMake(0, 0, s.frame.size.width, s.frame.size.height); [w.contentView.layer addSublayer:l];
+    }
+    return w;
 }
 - (void)paintFocus:(BOOL)softly {   // how dark the surroundings are: the slider, plus whatever the engine took off the scene to brighten the focus
     [CATransaction begin]; [CATransaction setDisableActions:!softly]; [CATransaction setAnimationDuration:0.25];
     for (NSNumber *k in focusWins) {
         NSWindow *w = focusWins[k]; CALayer *l = [w.contentView.layer.sublayers lastObject];
-        double dim = [revealed isEqual:k] ? MIN(focusStrength, 0.2) : focusStrength;
+        double dim = [revealed isEqual:k] || [wideDock isEqual:k] ? MIN(focusStrength, 0.2) : focusStrength;
         double alpha = 1 - (1 - dim) * ([aroundIds containsObject:k] ? aroundK : 1);
         id dark = (__bridge id)[[NSColor colorWithWhite:0 alpha:alpha] CGColor], none = (__bridge id)[[NSColor colorWithWhite:0 alpha:0] CGColor];
-        if ([focusBuilt isEqualToString:@"window"]) { ((CAShapeLayer *)l).fillColor = (__bridge CGColorRef)dark; CALayer *u = [((NSWindow *)underWins[k]).contentView.layer.sublayers lastObject]; u.backgroundColor = (__bridge CGColorRef)dark;
+        if ([focusBuilt isEqualToString:@"window"]) { ((CAShapeLayer *)l).fillColor = (__bridge CGColorRef)dark; CAShapeLayer *u = (CAShapeLayer *)[((NSWindow *)underWins[k]).contentView.layer.sublayers lastObject]; u.fillColor = (__bridge CGColorRef)dark;
             CAShapeLayer *dock = (CAShapeLayer *)[w.contentView.layer.sublayers firstObject]; dock.fillColor = (__bridge CGColorRef)dark; dock.opacity = [litDock isEqual:k] ? 0 : 1;
-            CAGradientLayer *side = (CAGradientLayer *)[((NSWindow *)underWins[k]).contentView.layer.sublayers firstObject]; side.colors = [litSide isEqual:k] ? @[none, none, dark] : @[dark, dark, dark]; }
+            CAShapeLayer *side = (CAShapeLayer *)[((NSWindow *)underWins[k]).contentView.layer.sublayers firstObject]; side.fillColor = (__bridge CGColorRef)dark; side.opacity = [litSide isEqual:k] ? 0 : 1; }
         else ((CAGradientLayer *)l).colors = [focusBuilt isEqualToString:@"spot"] ? @[none, none, dark] : @[dark, dark, none, none, dark, dark];
     }
     [CATransaction commit];
@@ -619,33 +632,46 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
     return NSZeroRect;
 }
 
-// Where Stage Manager keeps the other apps: a strip at the left, or at the right when the Dock is on the left. Empty when it is off.
-- (NSRect)sideOf:(NSScreen *)s {
-    if (!stage) return NSZeroRect;
-    NSRect v = s.visibleFrame; double w = floor(MAX(150, MIN(220, v.size.width * 0.13)));
-    return NSMakeRect(stageRight ? NSMaxX(v) - w : NSMinX(v), NSMinY(v), w, v.size.height);
+// The Dock's own rectangle, or an empty one when macOS does not say or it makes no sense for this screen.
+- (NSRect)dockOn:(NSScreen *)s {
+    NSRect f = s.frame, v = s.visibleFrame; if (!pDockRect || !pCut) return NSZeroRect;
+    double low = NSMinY(v) - NSMinY(f), left = NSMinX(v) - NSMinX(f), right = NSMaxX(f) - NSMaxX(v), deep = MAX(low, MAX(left, right)); if (deep < 2) return NSZeroRect;
+    CGRect r = CGRectZero; pDockRect(&r); if (!(r.size.width > 20 && r.size.height > 20)) return NSZeroRect;
+    double top = [[[NSScreen screens] firstObject] frame].size.height;
+    NSRect d = NSIntersectionRect(NSMakeRect(r.origin.x, top - r.origin.y - r.size.height, r.size.width, r.size.height), f);
+    BOOL flat = low >= left && low >= right; double thick = flat ? d.size.height : d.size.width, length = flat ? d.size.width : d.size.height;
+    if (thick < 10 || thick > deep * 2.5 || length < 40 || length > (flat ? f.size.width : f.size.height) * 0.99) return NSZeroRect;
+    NSRect strip = flat ? NSMakeRect(NSMinX(f), NSMinY(f), f.size.width, low) : left > right ? NSMakeRect(NSMinX(f), NSMinY(f), left, f.size.height) : NSMakeRect(NSMaxX(v), NSMinY(f), right, f.size.height);
+    return NSIntersectsRect(d, strip) ? d : NSZeroRect;
 }
-- (void)readStage {   // two settings of macOS, no permission needed
-    CFStringRef wm = CFSTR("com.apple.WindowManager"), dock = CFSTR("com.apple.dock"); CFPreferencesAppSynchronize(wm); CFPreferencesAppSynchronize(dock);
-    stage = CFPreferencesGetAppBooleanValue(CFSTR("GloballyEnabled"), wm, NULL);
-    NSString *at = CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("orientation"), dock)); stageRight = [at isEqual:@"left"];
-}
-// Pointing at the Dock or at the Stage Manager strip lights it up, so you can see what you are choosing.
-- (void)lightAt:(NSPoint)m front:(NSRect)fr {
-    NSNumber *dock = nil, *side = nil;
+// Pointing at the Dock or at the apps Stage Manager keeps at the side lights them up, so you can see what you are choosing.
+// cards: where those apps are right now. When a window has pushed them away there are none, and nothing lights up.
+- (void)lightAt:(NSPoint)m cards:(NSArray *)cards {
+    NSNumber *dock = nil, *side = nil, *wide = nil; BOOL held = [NSEvent pressedMouseButtons] != 0;   // dragging something past is not pointing at it
     for (NSScreen *s in [NSScreen screens]) {
-        NSRect f = s.frame, v = s.visibleFrame, r = [self sideOf:s]; NSNumber *k = @(ScreenID(s));
+        NSRect f = s.frame, v = s.visibleFrame; NSNumber *k = @(ScreenID(s));
         if (m.x < NSMinX(f) || m.x > NSMaxX(f) || m.y < NSMinY(f) || m.y > NSMaxY(f)) continue;
         double more = [litDock isEqual:k] ? 40 : 0;   // enlarged icons reach further out
-        if ((NSMinY(v) - NSMinY(f) > 1 && m.y < NSMinY(v) + more) || (NSMinX(v) - NSMinX(f) > 1 && m.x < NSMinX(v) + more) || (NSMaxX(f) - NSMaxX(v) > 1 && m.x > NSMaxX(v) - more)) dock = k;
-        else if (!NSIsEmptyRect(r) && m.x >= NSMinX(r) && m.x <= NSMaxX(r) && m.y >= NSMinY(r) && m.y <= NSMaxY(r)) {
-            BOOL edge = stageRight ? m.x > NSMaxX(r) - 4 : m.x < NSMinX(r) + 4;   // a hidden strip slides out from the edge, over the window
-            if (edge || [litSide isEqual:k] || !NSPointInRect(m, fr)) side = k;
+        if ((NSMinY(v) - NSMinY(f) > 1 && m.y < NSMinY(v) + more) || (NSMinX(v) - NSMinX(f) > 1 && m.x < NSMinX(v) + more) || (NSMaxX(f) - NSMaxX(v) > 1 && m.x > NSMaxX(v) - more)) {
+            NSRect d = [self dockOn:s], near = NSInsetRect(d, -12, -12);
+            if (held && ![litDock isEqual:k]) break;
+            if (NSIsEmptyRect(d)) wide = k;   // shape unknown: lighten the whole screen a little, as at the menu bar
+            else if (NSMinY(v) - NSMinY(f) > 1 ? m.x >= NSMinX(near) && m.x <= NSMaxX(near) : m.y >= NSMinY(near) && m.y <= NSMaxY(near)) dock = k;
+        } else {
+            NSRect all = NSZeroRect; for (NSValue *c in cards) if (NSIntersectsRect(c.rectValue, f)) all = NSUnionRect(all, c.rectValue);
+            if (!NSIsEmptyRect(all) && (!held || [litSide isEqual:k])) {
+                if (NSMidX(all) < NSMidX(f)) { all.size.width += all.origin.x - NSMinX(f); all.origin.x = NSMinX(f); } else all.size.width = NSMaxX(f) - all.origin.x;   // out to the edge of the screen
+                NSRect near = NSInsetRect(all, -8, -16); if (m.x >= NSMinX(near) && m.x <= NSMaxX(near) && m.y >= NSMinY(near) && m.y <= NSMaxY(near)) side = k;
+            }
         }
         break;
     }
-    if ((dock == litDock || [dock isEqual:litDock]) && (side == litSide || [side isEqual:litSide])) return;
-    litDock = dock; litSide = side; [self paintFocus:YES];
+    BOOL d = dock == litDock || [dock isEqual:litDock], c = side == litSide || [side isEqual:litSide], w = wide == wideDock || [wide isEqual:wideDock];
+    if (d && c && w) return;
+    NSTimeInterval end = [NSDate timeIntervalSinceReferenceDate] + 0.3;
+    if (!d) { if (litDock) { fadeDock = litDock; dockFade = end; } litDock = dock; }
+    if (!c) { if (litSide) { fadeSide = litSide; sideFade = end; } litSide = side; }
+    wideDock = wide; [self paintFocus:YES];
 }
 // Window mode. The dark layer sits directly behind the active window, so macOS moves the window over it with no lag.
 // What floats above ordinary windows (menu bar, Dock, floating windows of other apps) is darkened by a second layer on top.
@@ -656,13 +682,15 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
     NSArray *list = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
     double top = [[[NSScreen screens] firstObject] frame].size.height;   // CG counts from the top, AppKit from the bottom
     NSInteger front = 0; NSRect fr = NSZeroRect; NSUInteger seen = 0; BOOL placed = YES;
-    NSMutableArray *floats = [NSMutableArray array];
+    NSMutableArray *floats = [NSMutableArray array], *cards = [NSMutableArray array];
     for (NSDictionary *w in list) {   // front to back
         int layer = [w[(__bridge NSString *)kCGWindowLayer] intValue], owner = [w[(__bridge NSString *)kCGWindowOwnerPID] intValue];
         CGRect r; if (layer < 0 || layer > 10 || !CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)w[(__bridge NSString *)kCGWindowBounds], &r)) continue;
         NSRect f = NSMakeRect(r.origin.x, top - r.origin.y - r.size.height, r.size.width, r.size.height);
         BOOL clear = [w[(__bridge NSString *)kCGWindowAlpha] doubleValue] < 0.05;
-        if (layer > 0) { if (owner != pid && !clear) [floats addObject:[NSValue valueWithRect:f]]; continue; }
+        BOOL card = !clear && [w[(__bridge NSString *)kCGWindowOwnerName] isEqual:@"WindowManager"] && [self isCard:f] && !(front && NSPointInRect(NSMakePoint(NSMidX(f), NSMidY(f)), fr));   // behind the window it is hidden
+        if (card) [cards addObject:[NSValue valueWithRect:f]];
+        if (layer > 0) { if (owner != pid && !clear && !card) [floats addObject:[NSValue valueWithRect:f]]; continue; }
         NSNumber *no = w[(__bridge NSString *)kCGWindowNumber];
         if ([ours containsObject:no]) { seen++; if (!front) placed = NO; continue; }   // the layer must not cover the active window
         if (!front && owner == pid && r.size.width >= 80 && r.size.height >= 60) { front = [no integerValue]; fr = f; continue; }
@@ -676,43 +704,47 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
         if (front && ++stackTries > 8) { stackFailed = front; hole = YES; }
         else for (NSNumber *k in underWins) { if (front) [underWins[k] orderWindow:NSWindowBelow relativeTo:front]; else [underWins[k] orderFrontRegardless]; }
     }
-    if (stageTick++ % 30 == 0) [self readStage];
-    [self lightAt:[NSEvent mouseLocation] front:fr];
+    [self lightAt:[NSEvent mouseLocation] cards:cards]; NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
     [CATransaction begin]; [CATransaction setDisableActions:YES];
     for (NSScreen *s in [NSScreen screens]) {
         NSNumber *k = @(ScreenID(s)); NSWindow *w = focusWins[k]; if (!w) continue;
         NSRect f = w.frame, v = s.visibleFrame; CAShapeLayer *l = (CAShapeLayer *)[w.contentView.layer.sublayers lastObject];
-        CAShapeLayer *dl = (CAShapeLayer *)[w.contentView.layer.sublayers firstObject]; NSRect side = [self sideOf:s];
         CGMutablePathRef p = CGPathCreateMutable(), dp = CGPathCreateMutable();
         NSRect edge[4] = { NSMakeRect(NSMinX(f), NSMaxY(v), f.size.width, NSMaxY(f) - NSMaxY(v)), NSMakeRect(NSMinX(f), NSMinY(f), f.size.width, NSMinY(v) - NSMinY(f)),   // menu bar, Dock below
             NSMakeRect(NSMinX(f), NSMinY(v), NSMinX(v) - NSMinX(f), v.size.height), NSMakeRect(NSMaxX(v), NSMinY(v), NSMaxX(f) - NSMaxX(v), v.size.height) };        // Dock at a side
         if (hole) {
             CGRect all = CGRectMake(0, 0, f.size.width, f.size.height), h = CGRectIntersection(CGRectOffset(fr, -f.origin.x, -f.origin.y), all);
             CGPathAddRect(p, NULL, all); if (!CGRectIsEmpty(h) && h.size.width > 30 && h.size.height > 30) CGPathAddRoundedRect(p, NULL, h, 11, 11);
-            if ([litDock isEqual:k]) for (int i = 1; i < 4; i++) AddWithout(p, edge[i], fr, f.origin);   // even-odd: these become holes too
-            if ([litSide isEqual:k]) AddWithout(p, side, fr, f.origin);
         } else {
-            for (int i = 0; i < 4; i++) AddWithout(i ? dp : p, edge[i], fr, f.origin);
+            for (int i = 0; i < 4; i++) AddWithout(p, edge[i], fr, f.origin);
             for (NSValue *o in floats) {
                 NSRect r = o.rectValue; if (!NSIntersectsRect(r, f) || r.size.width > f.size.width * 0.8 || r.size.height > f.size.height * 0.8) continue;   // that big, it is an invisible helper window
-                if ([litSide isEqual:k] && NSPointInRect(NSMakePoint(NSMidX(r), NSMidY(r)), side)) continue;   // part of the lit strip
                 CGRect q = CGRectOffset(r, -f.origin.x, -f.origin.y); double c = MIN(10, MIN(q.size.width, q.size.height) / 2); CGPathAddRoundedRect(p, NULL, q, c, c);
             }
         }
         l.fillRule = hole ? kCAFillRuleEvenOdd : kCAFillRuleNonZero;
-        if (!l.path || !CGPathEqualToPath(l.path, p)) l.path = p;
-        if (!dl.path || !CGPathEqualToPath(dl.path, dp)) dl.path = dp;
-        CGPathRelease(p); CGPathRelease(dp);
-        CAGradientLayer *sl = (CAGradientLayer *)[((NSWindow *)underWins[k]).contentView.layer.sublayers firstObject]; CGRect at = CGRectOffset(side, -f.origin.x, -f.origin.y);
-        if (NSIsEmptyRect(side)) at = CGRectZero;
-        else { v.size.width -= side.size.width; if (!stageRight) v.origin.x += side.size.width; }
-        if (!CGRectEqualToRect(sl.frame, at)) { sl.frame = at; sl.locations = @[@0, @0.8, @1]; sl.startPoint = CGPointMake(stageRight ? 1 : 0, 0.5); sl.endPoint = CGPointMake(stageRight ? 0 : 1, 0.5); }
-        CALayer *u = [((NSWindow *)underWins[k]).contentView.layer.sublayers lastObject]; CGRect in = CGRectOffset(v, -f.origin.x, -f.origin.y);   // the edges belong to the top layer, never darkened twice
-        if (!CGRectEqualToRect(u.frame, in)) u.frame = in;
+        // A lit shape is cut out of the dark, and a patch of the same shape fades out or in over the gap. When all is dark there is no cut, so no seam shows.
+        CGPathRef dark = p, patch = dp, rest = CGPathCreateWithRect(CGRectOffset(v, -f.origin.x, -f.origin.y), NULL), apps = CGPathCreateMutable();   // the edges belong to the top layer, never darkened twice
+        NSRect d = [litDock isEqual:k] || (now < dockFade && [fadeDock isEqual:k]) ? [self dockOn:s] : NSZeroRect;
+        if (!NSIsEmptyRect(d)) {
+            CGPathRef shape = Rounded(CGRectOffset(d, -f.origin.x, -f.origin.y), MIN(d.size.width, d.size.height) * 0.36), win = CGPathCreateWithRect(CGRectOffset(fr, -f.origin.x, -f.origin.y), NULL);
+            dark = Combine(pCut, dark, shape, hole); CGPathRelease(patch); patch = Combine(pCut, shape, win, NO); CGPathRelease(win);
+        }
+        if (pCut && pJoin && ([litSide isEqual:k] || (now < sideFade && [fadeSide isEqual:k]))) {
+            for (NSValue *o in cards) if (NSIntersectsRect(o.rectValue, f)) { CGPathRef one = Rounded(CGRectOffset(o.rectValue, -f.origin.x, -f.origin.y), 12); apps = Combine(pJoin, apps, one, NO); CGPathRelease(one); }
+            rest = Combine(pCut, rest, apps, NO); if (hole) dark = Combine(pCut, dark, apps, YES);
+        }
+        NSArray *over = w.contentView.layer.sublayers, *under = ((NSWindow *)underWins[k]).contentView.layer.sublayers;
+        SetPath(l, dark); SetPath([over firstObject], patch); SetPath([under lastObject], rest); SetPath([under firstObject], apps);
+        CGPathRelease(dark); CGPathRelease(patch); CGPathRelease(rest); CGPathRelease(apps);
     }
     [CATransaction commit];
     if (hole && seen) { [CATransaction flush]; for (NSNumber *k in underWins) [underWins[k] orderOut:nil]; }
     [self focusEvery:hole ? 1.0 / 60 : 0.06];
+}
+- (BOOL)isCard:(NSRect)r {   // small and near a side of its screen. While it moves to the middle it is not one
+    for (NSScreen *s in [NSScreen screens]) { NSRect f = s.frame; if (NSPointInRect(NSMakePoint(NSMidX(r), NSMidY(r)), f)) return MIN(r.size.width, r.size.height) >= 16 && r.size.width < f.size.width / 4 && r.size.height < f.size.height / 2 && (NSMidX(r) < NSMinX(f) + f.size.width * 0.2 || NSMidX(r) > NSMaxX(f) - f.size.width * 0.2); }
+    return NO;
 }
 - (BOOL)underIsFirst:(NSArray *)list ours:(NSSet *)ours {   // no active window: the layer goes over every ordinary window
     NSUInteger n = 0;

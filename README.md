@@ -84,7 +84,7 @@ Focus darkens everything except the part you are using. Open the **Focus** tab, 
 
 - **Ruler:** a strip that follows the pointer, for reading line by line
 - **Spotlight:** a soft circle that follows the pointer
-- **Window:** the window you are using. The Dock and the Stage Manager strip light up while you point at them
+- **Window:** the window you are using. The Dock and the apps at the side in Stage Manager light up while you point at them
 
 **2. Set the surroundings.** **Darkness around it** sets how dim they get. **Size** changes the strip or circle.
 
@@ -203,7 +203,7 @@ On older macOS versions this permission is called **Accessibility**. [How to tur
 
 **Why it is so broad:** Hush has to catch a brightness key before macOS acts on it, and macOS puts that in the same group as reading your files, photos and typing. Hush does not use the rest.
 
-**What Hush can see without any permission:** where you click, scrolling while a focus mode is on, which app is in front, and the position and size of open windows. It uses this to keep off your widgets and pick the right screen. It does not read window titles or contents.
+**What Hush can see without any permission:** where you click, scrolling while a focus mode is on, which app is in front, and the position and size of open windows and the Dock. It uses this to keep off your widgets and pick the right screen. It does not read window titles or contents.
 
 ## Privacy
 
