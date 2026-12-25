@@ -84,7 +84,7 @@ Focus darkens everything except the part you are using. Open the **Focus** tab, 
 
 - **Ruler:** a strip that follows the pointer, for reading line by line
 - **Spotlight:** a soft circle that follows the pointer
-- **Window:** the window you are using
+- **Window:** the window you are using. The Dock and the Stage Manager strip light up while you point at them
 
 **2. Set the surroundings.** **Darkness around it** sets how dim they get. **Size** changes the strip or circle.
 
@@ -218,6 +218,12 @@ Hush makes no network requests. Settings stay in `~/Library/Application Support/
 ## Updates
 
 Newest first. To get the latest version, follow [Update](#update).
+
+### 1.7 (25 December 2026)
+
+| Issue | What changed |
+| --- | --- |
+| In **Window** focus, the Dock and the apps beside the screen in Stage Manager stayed dark, so it was hard to pick one | Each lights up while you point at it |
 
 ### 1.6 (25 December 2026)
 
