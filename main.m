@@ -306,7 +306,7 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
     NSMutableDictionary *baseTables;                    // display id -> the calibration that was there before Hush
     NSMutableDictionary *filterWins, *focusWins;        // display id -> window
     NSMutableArray *restWins, *restLabels;
-    NSString *focusMode, *focusBuilt; double focusStrength, focusSize, aroundK; NSArray *aroundIds;
+    NSString *focusMode, *focusBuilt; double focusStrength, focusSize, aroundK; NSArray *aroundIds; NSNumber *revealed; id focusScroll, focusScrollOwn; double focusSum;
     NSPoint lastMouse; NSRect lastFront; int focusFrame;
     BOOL webReady, pinned, mini, grayByUs, darkByUs; int restLeft;
     double scrollSum; NSTimeInterval closedAt;
@@ -428,7 +428,7 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
         [self showFilter:a[@"color"] on:a[@"ids"]];
     } else if ([op isEqualToString:@"restore"]) { [self hideFilters]; [self restoreTables]; }
     else if ([op isEqualToString:@"focus"]) { focusMode = a[@"mode"]; focusStrength = [a[@"strength"] doubleValue]; focusSize = [a[@"size"] doubleValue]; [self setupFocus]; }
-    else if ([op isEqualToString:@"around"]) { aroundIds = a[@"ids"]; aroundK = [a[@"k"] doubleValue]; [self paintFocus]; }
+    else if ([op isEqualToString:@"around"]) { aroundIds = a[@"ids"]; aroundK = [a[@"k"] doubleValue]; [self paintFocus:NO]; }
     else if ([op isEqualToString:@"dark"]) [self sceneDark:a[@"on"]];
     else if ([op isEqualToString:@"bright"]) WriteSystem(@"brightness", [a[@"value"] doubleValue]);
     else if ([op isEqualToString:@"system"]) { if ([a[@"key"] isEqualToString:@"dark"]) [self owe:@"dark" to:(darkByUs = NO)]; WriteSystem(a[@"key"], [a[@"value"] doubleValue]); }
@@ -515,8 +515,8 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
     BOOL same = focusTimer && [focusBuilt isEqualToString:focusMode] && focusWins.count == [NSScreen screens].count;
     for (NSScreen *s in [NSScreen screens]) { NSWindow *w = focusWins[@(ScreenID(s))]; if (!w || !NSEqualRects(w.frame, s.frame)) same = NO; }
     lastMouse = NSMakePoint(-1, -1); lastFront = NSMakeRect(-1, -1, 0, 0); focusFrame = 0;
-    if (same) { [self paintFocus]; [self moveFocus]; return; }   // only a slider moved
-    [focusTimer invalidate]; focusTimer = nil; focusBuilt = focusMode;
+    if (same) { [self paintFocus:NO]; [self moveFocus]; return; }   // only a slider moved
+    [focusTimer invalidate]; focusTimer = nil; focusBuilt = focusMode; revealed = nil; [self watchFocusScroll:![focusMode isEqualToString:@"off"]];
     NSArray *old = [focusWins allValues]; [focusWins removeAllObjects];
     if ([focusMode isEqualToString:@"off"]) { for (NSWindow *w in old) [w orderOut:nil]; return; }
     for (NSScreen *s in [NSScreen screens]) {
@@ -534,23 +534,51 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
         [v.layer addSublayer:l];
         focusWins[@(ScreenID(s))] = w;
     }
-    [self paintFocus]; [self moveFocus];
+    [self paintFocus:NO]; [self moveFocus];
     for (NSNumber *k in focusWins) [focusWins[k] orderFrontRegardless];
     // the old ones go a moment later, so a brighter focus never shows on the whole screen in between
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ for (NSWindow *w in old) [w orderOut:nil]; });
     focusTimer = [NSTimer timerWithTimeInterval:([focusMode isEqualToString:@"window"] ? 0.12 : 1.0 / 60) target:self selector:@selector(moveFocus) userInfo:nil repeats:YES];
     [[NSRunLoop mainRunLoop] addTimer:focusTimer forMode:NSRunLoopCommonModes];
 }
-- (void)paintFocus {   // how dark the surroundings are: the slider, plus whatever the engine took off the scene to brighten the focus
-    [CATransaction begin]; [CATransaction setDisableActions:YES];
+- (void)paintFocus:(BOOL)softly {   // how dark the surroundings are: the slider, plus whatever the engine took off the scene to brighten the focus
+    [CATransaction begin]; [CATransaction setDisableActions:!softly]; [CATransaction setAnimationDuration:0.25];
     for (NSNumber *k in focusWins) {
         NSWindow *w = focusWins[k]; CALayer *l = [w.contentView.layer.sublayers lastObject];
-        double alpha = 1 - (1 - focusStrength) * ([aroundIds containsObject:k] ? aroundK : 1);
+        double dim = [revealed isEqual:k] ? MIN(focusStrength, 0.2) : focusStrength;
+        double alpha = 1 - (1 - dim) * ([aroundIds containsObject:k] ? aroundK : 1);
         id dark = (__bridge id)[[NSColor colorWithWhite:0 alpha:alpha] CGColor], none = (__bridge id)[[NSColor colorWithWhite:0 alpha:0] CGColor];
         if ([focusBuilt isEqualToString:@"window"]) ((CAShapeLayer *)l).fillColor = (__bridge CGColorRef)dark;
         else ((CAGradientLayer *)l).colors = [focusBuilt isEqualToString:@"spot"] ? @[none, none, dark] : @[dark, dark, none, none, dark, dark];
     }
     [CATransaction commit];
+}
+
+// The way out of a very dark screen: at the menu bar the surroundings lighten, so the Hush icon can be found.
+- (void)revealAt:(NSPoint)m {
+    NSNumber *on = nil;
+    for (NSScreen *s in [NSScreen screens]) {
+        NSRect f = s.frame; double bar = MAX(NSMaxY(f) - NSMaxY(s.visibleFrame), 6);   // a hidden menu bar still opens at the very top
+        if (m.x >= NSMinX(f) && m.x <= NSMaxX(f) && m.y <= NSMaxY(f) && m.y >= NSMaxY(f) - bar) { on = @(ScreenID(s)); break; }
+    }
+    if (on == revealed || [on isEqual:revealed]) return;
+    revealed = on; [self paintFocus:YES];
+}
+// control + option + command + scroll, anywhere: up is lighter, down is darker. Watched only while a focus mode is on.
+- (void)watchFocusScroll:(BOOL)on {
+    if (on == (focusScroll != nil)) return;
+    if (!on) { [NSEvent removeMonitor:focusScroll]; [NSEvent removeMonitor:focusScrollOwn]; focusScroll = focusScrollOwn = nil; return; }
+    __weak Hush *me = self; focusSum = 0;
+    focusScroll = [NSEvent addGlobalMonitorForEventsMatchingMask:NSEventMaskScrollWheel handler:^(NSEvent *e) { [me focusScrolled:e]; }];
+    focusScrollOwn = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskScrollWheel handler:^NSEvent *(NSEvent *e) { return [me focusScrolled:e] ? nil : e; }];
+}
+- (BOOL)focusScrolled:(NSEvent *)e {
+    NSEventModifierFlags want = NSEventModifierFlagControl | NSEventModifierFlagOption | NSEventModifierFlagCommand;
+    if ((e.modifierFlags & want) != want) return NO;
+    double d = e.hasPreciseScrollingDeltas ? e.scrollingDeltaY / 6 : e.scrollingDeltaY * 3;
+    focusSum += e.directionInvertedFromDevice ? d : -d;   // follows the fingers or the wheel, whichever way scrolling is set
+    int by = (int)focusSum; if (by) { focusSum -= by; [self cmd:@"focus" args:@{ @"by": @(by) }]; }
+    return YES;
 }
 
 - (NSRect)frontWindow {
@@ -568,7 +596,7 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
 
 - (void)moveFocus {
     BOOL win = [focusMode isEqualToString:@"window"], spot = [focusMode isEqualToString:@"spot"];
-    NSPoint m = [NSEvent mouseLocation]; NSRect fr = NSZeroRect;
+    NSPoint m = [NSEvent mouseLocation]; NSRect fr = NSZeroRect; [self revealAt:m];
     if (win) { fr = [self frontWindow]; if (NSEqualRects(fr, lastFront)) return; lastFront = fr; }
     else { if (NSEqualPoints(m, lastMouse)) return; lastMouse = m; }
     [CATransaction begin]; [CATransaction setDisableActions:YES];
@@ -960,7 +988,7 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
     NSArray *rows = @[@[@"Relief", @"relief"], @[@"Soft day", @"softday"], @[@"Paper", @"paper"], @[@"Evening", @"evening"], @[@"Late night", @"night"], @[@"Ember", @"ember"]];
     for (NSArray *r in rows) { NSMenuItem *i = [m addItemWithTitle:r[0] action:@selector(menuScene:) keyEquivalent:@""]; i.target = self; i.representedObject = r[1]; }
     [m addItem:[NSMenuItem separatorItem]];
-    [m addItemWithTitle:@"Filter on or off" action:@selector(menuToggle) keyEquivalent:@""].target = self;
+    [m addItemWithTitle:@"Filter and focus on or off" action:@selector(menuToggle) keyEquivalent:@""].target = self;
     [m addItemWithTitle:@"Rest my eyes" action:@selector(menuBreak) keyEquivalent:@""].target = self;
     [m addItem:[NSMenuItem separatorItem]];
     [m addItemWithTitle:@"Quit Hush" action:@selector(menuQuit) keyEquivalent:@""].target = self;

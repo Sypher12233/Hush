@@ -108,6 +108,15 @@ cmd('scene', { id: 'clear' }); run(1500); cmd('focus', { mode: 'window' }); r = 
 cmd('method', { value: 'overlay' }); run(1000, 33); cmd('scene', { id: 'ember' }); r = run(1500, 33); A(last(r, 'around').k < .5); A(last(r, 'overlay').color.a > .5);
 cmd('focus', { level: 'zz' }); A.equal(step().view.focus.level, 'extra'); E.init('{"welcomed":true,"focus":{"mode":"spot"}}'); A.equal(step().view.focus.level, 'scene');
 cmd('displays', D); cmd('auto', { on: true }); run(3000); const at0 = I.state().sceneId; cmd('focus', { level: 'normal' }); run(1000, 33); A.equal(I.state().sceneId, at0);
+// the way out: one press clears the filter and the focus, the next brings both back
+E.init(USED); cmd('displays', D); cmd('scene', { id: 'relief' }); cmd('focus', { mode: 'window', level: 'normal', strength: 95 }); run(2000, 33);
+cmd('on'); r = step(); A.equal(last(r.actions, 'focus').mode, 'off'); A.equal(r.view.focus.mode, 'off'); A.equal(r.view.on, false); A(r.actions.findIndex(a => a.op == 'gamma') < r.actions.findIndex(a => a.op == 'focus'));
+const svd = last(r.actions, 'save').json; r = run(2500, 33); A(last(r, 'restore')); E.init(svd); cmd('displays', D); A.equal(last(step().actions, 'focus').mode, 'off');   // also after a restart
+cmd('on'); r = step(); A.equal(last(r.actions, 'focus').mode, 'window'); A.equal(r.view.focus.strength, 95); A(r.view.on); run(2000, 33);
+cmd('on'); step(); cmd('scene', { id: 'paper' }); r = step(); A.equal(r.view.focus.mode, 'off'); cmd('on'); run(100); cmd('on'); A.equal(step().view.focus.mode, 'off');   // a scene picked meanwhile leaves the darkness behind
+cmd('on', { value: false }); run(2500); cmd('focus', { mode: 'spot' }); A.equal(step().view.focus.mode, 'spot'); cmd('on'); r = step(); A.equal(r.view.focus.mode, 'off'); A.equal(r.view.on, false);   // focus alone, filter already off
+cmd('focus', { by: -10 }); A.equal(step().view.focus.strength, 95); cmd('focus', { mode: 'spot', strength: 90 }); step(); cmd('focus', { by: -10 }); A.equal(last(step().actions, 'focus').strength, .8); cmd('focus', { by: -500 }); A.equal(step().view.focus.strength, 10);
+cmd('on'); step(); cmd('on'); step(); cmd('pause', { min: 1 }); A.equal(step().view.focus.mode, 'off'); r = run(62000, 1000); A.equal(last(r, 'focus').mode, 'spot');
 // window placement: on screen, clear of widgets whenever that is possible, stable, and shrinks only when it must
 const fit = q => JSON.parse(E.fit(JSON.stringify(Object.assign({ min: 280, spot: [0.02, 0.96], avoid: [] }, q)))), hit = (a, b) => a[0] < b[0] + b[2] && a[0] + a[2] > b[0] && a[1] < b[1] + b[3] && a[1] + a[3] > b[1];
 const air = [0, 0, 1470, 900], W = [[20, 700, 170, 170], [200, 700, 350, 170], [20, 340, 350, 340]];

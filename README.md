@@ -73,6 +73,12 @@ For example, pick the **Relief** scene, then **Spotlight** and **Normal**. The c
 - **Normal** looks the same as **Same as scene** when your scene has no dimming or softened whites, such as **Clear**.
 - **Extra** does not go above the brightness your screen is set to, so white looks the same as in **Normal**. It needs the **Precise** method, which is the default.
 
+### If it gets too dark
+
+- **Move the pointer to the menu bar.** The screen lightens while the pointer is there, so you can find the Hush icon.
+- **Press ⌃⌥⌘O.** The filter and the focus both turn off. Press it again to bring them back.
+- **Hold ⌃⌥⌘ and scroll up** to lighten the surroundings, or down to darken them.
+
 ## Brightness on several screens
 
 Choose how it works under **Mac > Screen brightness**:
@@ -127,10 +133,11 @@ Hold ⌃⌥⌘ and press:
 | Key | Action |
 | --- | --- |
 | R | Relief scene |
-| O | Filter on or off |
+| O | Filter and focus on or off |
 | ↓ ↑ | Dimmer, brighter |
 | ← → | Cooler, warmer |
 | F | Next focus mode |
+| Scroll | Lighter or darker around the focus |
 | B | Rest my eyes |
 | N | Next quote |
 | H | Open Hush |
@@ -168,7 +175,7 @@ On older macOS versions this permission is called **Accessibility**. [How to tur
 
 **Why it is so broad:** Hush has to catch a brightness key before macOS acts on it, and macOS puts that in the same group as reading your files, photos and typing. Hush does not use the rest.
 
-**What Hush can see without any permission:** where you click, which app is in front, and the position and size of open windows. It uses this to keep off your widgets and pick the right screen. It does not read window titles or contents.
+**What Hush can see without any permission:** where you click, scrolling while a focus mode is on, which app is in front, and the position and size of open windows. It uses this to keep off your widgets and pick the right screen. It does not read window titles or contents.
 
 ## Privacy
 

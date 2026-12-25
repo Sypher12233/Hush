@@ -27,7 +27,7 @@ var E = (function () {
   var DEFAULTS = {
     v: 2, welcomed: false, on: true, sceneId: 'clear', look: look(), custom: [],   // nothing changes on screen before the welcome page is done
     method: 'gamma', excluded: [],
-    focus: { mode: 'off', strength: 55, size: 35, level: 'scene' },   // level: how bright the focus is (scene, normal, extra)
+    focus: { mode: 'off', strength: 55, size: 35, level: 'scene', held: false },   // level: how bright the focus is (scene, normal, extra). held: hidden until Hush is switched back on
     auto: { on: false, sun: false, lat: 51.48, lon: 0, fade: 20,
       blocks: [{ id: 'day', scene: 'softday', at: 420 }, { id: 'evening', scene: 'evening', at: 1080 }, { id: 'night', scene: 'night', at: 1320 }] },
     rules: [], breaks: { on: false, every: 20, secs: 20 },
@@ -121,7 +121,7 @@ var E = (function () {
   function applyScene(id, ms, keepOn) {
     var s = scene(id); if (!s) return false;
     S.sceneId = id; S.look = look(s.look);
-    if (!keepOn) { S.on = true; pauseUntil = 0; }
+    if (!keepOn) { S.on = true; pauseUntil = 0; dropFocus(); }
     if (filtering()) act({ op: 'dark', on: s.dark === null || s.dark === undefined ? null : !!s.dark });  // null hands back what a scene changed
     if (typeof s.bright === 'number' && filtering()) act({ op: 'bright', value: s.bright });
     needSave = true; go(ms); return true;
@@ -226,8 +226,9 @@ var E = (function () {
     var p = (now - wakeT) / WAKE_MS; if (p >= 1) { wakeT = 0; return 1; }
     p = clamp(p, 0, 1); return 0.35 + 0.65 * p * p * (3 - 2 * p);
   }
+  function focusMode() { return S.focus.held ? 'off' : S.focus.mode; }
   function runGlow(now) {   // true while the focus is changing brightness
-    var f = S.focus, on = f.mode !== 'off' && filtering(), lift = f.mode !== 'off' && f.level !== 'scene' ? 1 : 0, extra = on && f.level === 'extra' && S.method === 'gamma' ? 1 : 0;
+    var f = S.focus, shown = focusMode() !== 'off', on = shown && filtering(), lift = shown && f.level !== 'scene' ? 1 : 0, extra = on && f.level === 'extra' && S.method === 'gamma' ? 1 : 0;
     if (lift !== glowTo.lift || extra !== glowTo.extra) { glowFrom = glow; glowTo = { lift: lift, extra: extra }; glowT = now; }
     if (glow === glowTo) return false;
     var p = clamp((now - glowT) / GLOW_MS, 0, 1);
@@ -259,19 +260,24 @@ var E = (function () {
     if (src) env.screens.forEach(function (s) { if (s !== src && typeof s.bright === 'number' && Math.abs(s.bright - src.bright) > 0.75) { s.bright = src.bright; act({ op: 'screen', key: s.key, ctl: 'bright', value: src.bright }); } });
   }
   function sendPrefs(ask) { act({ op: 'prefs', bright: S.welcomed ? S.bright : 'off', keys: S.keys, dock: S.dock, guard: S.guard, ask: !!ask }); }
-  function sendFocus() { act({ op: 'focus', mode: S.focus.mode, strength: S.focus.strength / 100, size: S.focus.size / 100 }); }
+  function sendFocus() {
+    if (focusMode() === 'off' && (glow.lift || glow.extra)) { glow = glowTo = { lift: 0, extra: 0 }; emit(api.now()); }   // back to the scene before the dark surroundings go
+    act({ op: 'focus', mode: focusMode(), strength: S.focus.strength / 100, size: S.focus.size / 100 });
+  }
+  function hold(v) { if (S.focus.held !== v && (!v || S.focus.mode !== 'off')) { S.focus.held = v; sendFocus(); needSave = dirty = true; } }
+  function dropFocus() { if (S.focus.held) { S.focus.held = false; S.focus.mode = 'off'; } }   // a look picked while it was hidden: do not bring the darkness back
   function startBreak(now) { breakEnd = now + S.breaks.secs * 1000; workMs = 0; dirty = true; act({ op: 'break', secs: S.breaks.secs }); }
 
   // ---------- commands ----------
   var C = {
     look: function (a) {
       for (var k in a) if (k in LOOK0) S.look[k] = (k === 'tint') ? (TINTS[a[k]] ? a[k] : 'none') : (k === 'gray') ? !!a[k] : clamp(a[k], 0, 100);
-      S.sceneId = null; S.on = true; pauseUntil = 0; manual(); needSave = true; go(140);
+      S.sceneId = null; S.on = true; pauseUntil = 0; dropFocus(); manual(); needSave = true; go(140);
     },
     nudge: function (a) { var o = {}; o[a.key] = clamp(S.look[a.key] + a.by, 0, 100); C.look(o); },
     scene: function (a) { manual(); applyScene(a.id, a.id === 'relief' ? 350 : 1100); },
-    on: function (a) { S.on = a.value === undefined ? !filtering() : !!a.value; pauseUntil = 0; needSave = true; go(S.on ? 700 : 1800); },
-    pause: function (a) { pauseUntil = api.now() + clamp(a.min, 1, 600) * 60000; go(1800); },
+    on: function (a) { S.on = a.value === undefined ? !(filtering() || focusMode() !== 'off') : !!a.value; pauseUntil = 0; hold(!S.on); needSave = true; go(S.on ? 700 : 1800); },
+    pause: function (a) { pauseUntil = api.now() + clamp(a.min, 1, 600) * 60000; hold(true); go(1800); },
     compare: function (a) { if (comparing === !!a.value) return; comparing = !!a.value; go(450); },
     saveScene: function (a) {
       var n = String(a.name || '').trim().slice(0, 24); if (!n) return;
@@ -287,12 +293,12 @@ var E = (function () {
       needSave = dirty = true;
     },
     focus: function (a) {
-      if (a.cycle) { var m = ['off', 'band', 'spot', 'window']; S.focus.mode = m[(m.indexOf(S.focus.mode) + 1) % 4]; }
-      if (a.mode) S.focus.mode = a.mode;
+      if (a.cycle) { var m = ['off', 'band', 'spot', 'window']; S.focus.mode = m[(m.indexOf(focusMode()) + 1) % 4]; S.focus.held = false; }
+      if (a.mode) { S.focus.mode = a.mode; S.focus.held = false; }
+      if (a.by && focusMode() !== 'off') a.strength = S.focus.strength + a.by;
       if (a.strength !== undefined) S.focus.strength = clamp(a.strength, 10, 95);
       if (a.size !== undefined) S.focus.size = clamp(a.size, 5, 100);
       if (/^(scene|normal|extra)$/.test(a.level || '')) S.focus.level = a.level;
-      if (S.focus.mode === 'off' && (glow.lift || glow.extra)) { glow = glowTo = { lift: 0, extra: 0 }; emit(api.now()); }   // back to the scene before the dark surroundings go
       sendFocus(); needSave = dirty = true;
     },
     auto: function (a) {
@@ -376,7 +382,7 @@ var E = (function () {
       on: filtering(), paused: pauseUntil && now < pauseUntil ? Math.ceil((pauseUntil - now) / 60000) : 0,
       sceneId: S.sceneId, look: show, stats: stats(show), swatch: swatch(show),
       scenes: scenes().map(function (s) { return { id: s.id, name: s.name, hint: s.hint, swatch: swatch(look(s.look)), custom: s.id.charAt(0) === 'c' && s.id !== 'clear' }; }),
-      focus: S.focus, auto: S.auto, blocks: blocks(), blockNow: S.auto.on ? blockNow().id : null, rules: S.rules, ruleHit: base ? ruleHit : null,
+      focus: { mode: focusMode(), strength: S.focus.strength, size: S.focus.size, level: S.focus.level }, auto: S.auto, blocks: blocks(), blockNow: S.auto.on ? blockNow().id : null, rules: S.rules, ruleHit: base ? ruleHit : null,
       breaks: S.breaks, breakIn: S.breaks.on ? Math.max(1, Math.ceil((S.breaks.every * 60000 - workMs) / 60000)) : null,
       quotes: { on: S.quotes.on, every: S.quotes.every, size: S.quotes.size, top: S.quotes.top, hold: S.quotes.hold, goal: S.quotes.goal, done: S.quotes.done, hidden: S.quotes.hidden.length, total: allQuotes().length, t: quoteNow().t, a: quoteNow().a, pace: pace(), session: S.quotes.start ? Math.max(1, sessionMin(now)) : 0 },
       method: S.method, excluded: S.excluded, gentleWake: S.gentleWake, pinned: S.pinned, mini: S.mini,
@@ -400,7 +406,7 @@ var E = (function () {
       if (o.welcomed === undefined) d.welcomed = true;                       // was here before the welcome page existed
       if (!(o.v >= 2)) { if (d.quotes.every === 4) d.quotes.every = 1; d.v = 2; }   // the old default was four hours
     }
-    S = d; S.look = look(S.look);
+    S = d; S.look = look(S.look); if (S.on) S.focus.held = false;
     if (!Array.isArray(S.auto.blocks) || S.auto.blocks.length !== 3) S.auto.blocks = clone(DEFAULTS.auto.blocks);
     acts = []; cur = vec(LOOK0); ruleHit = base = lastBlock = lastOut = null; grayOut = comparing = false; pauseUntil = wakeT = workMs = breakEnd = 0; lastStep = 0; glow = glowFrom = glowTo = { lift: 0, extra: 0 }; lastAround = ''; lastK = 1;
     go(1500); sendPrefs(S.keys); act({ op: 'panel', pinned: S.pinned, mini: S.mini });
@@ -415,7 +421,7 @@ var E = (function () {
 
   api.step = function (idle) {
     var now = api.now(), dt = lastStep ? now - lastStep : 0; lastStep = now;
-    if (pauseUntil && now >= pauseUntil) { pauseUntil = 0; go(4000); }
+    if (pauseUntil && now >= pauseUntil) { pauseUntil = 0; hold(false); go(4000); }
     runSchedule(false);
 
     if (breakEnd && now >= breakEnd) { breakEnd = 0; workMs = 0; dirty = true; }

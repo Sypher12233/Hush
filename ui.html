@@ -107,7 +107,7 @@ body.mini nav,body.mini main{display:none} body.mini #sky{height:104px} body.min
   <div class="card" id="grayCard"><div class="row"><label for="gray">Greyscale<small>Removes all colour</small></label><input type="checkbox" class="sw" id="gray"></div></div>
 </section>
 <section id="Focus" hidden>
-  <div class="card"><div class="seg" id="fmode"></div><p class="note" id="fnote" style="padding:2px 0 6px"></p><div id="fsl"></div></div>
+  <div class="card"><div class="seg" id="fmode"></div><p class="note" id="fnote" style="padding:2px 0 6px"></p><div id="fsl"></div><p class="note" id="fout" style="padding:6px 0 8px">Too dark? Move the pointer to the menu bar and the screen lightens, or press ⌃⌥⌘ O to turn everything off.</p></div>
   <div id="flvBox"><h2>Brightness in the focus</h2>
   <div class="card"><div class="seg" id="flv"></div><p class="note" id="flvNote" style="padding:2px 0 6px"></p></div></div>
   <h2>Eye breaks</h2>
@@ -227,7 +227,7 @@ var FM={off:['Off','Dims everything except where you are looking.'],band:['Ruler
 function seg(el,map,cb){el.innerHTML=Object.keys(map).map(function(k){return'<button data-k="'+k+'">'+(map[k][0])+'</button>'}).join('');el.onclick=function(e){if(e.target.dataset.k)cb(e.target.dataset.k)}}
 function segSet(el,v){el.querySelectorAll('button').forEach(function(b){b.setAttribute('aria-pressed',b.dataset.k===v)})}
 seg($('flv'),FL,function(k){send('focus',{level:k})});seg($('fmode'),FM,function(k){send('focus',{mode:k})});seg($('bmode'),{mirror:['Match all'],single:['One at a time'],off:['Off']},function(k){send('prefs',{bright:k})});seg($('method'),{gamma:['Precise'],overlay:['Overlay']},function(k){send('method',{value:k})});
-$('keys').innerHTML=[['Relief scene','R'],['Filter on or off','O'],['Dimmer, brighter','↓ ↑'],['Cooler, warmer','← →'],['Next focus mode','F'],['Rest my eyes','B'],['Open Hush','H'],['Next quote','N']].map(function(k){return'<span>'+k[0]+'</span><kbd>⌃⌥⌘ '+k[1]+'</kbd>'}).join('');
+$('keys').innerHTML=[['Relief scene','R'],['Filter and focus on or off','O'],['Dimmer, brighter','↓ ↑'],['Cooler, warmer','← →'],['Next focus mode','F'],['Darkness around the focus','scroll'],['Rest my eyes','B'],['Open Hush','H'],['Next quote','N']].map(function(k){return'<span>'+k[0]+'</span><kbd>⌃⌥⌘ '+k[1]+'</kbd>'}).join('');
 
 seg($('qSize'),{s:['Small'],m:['Medium'],l:['Large']},function(k){send('quote',{size:k})});
 /* simple bindings */
@@ -300,7 +300,7 @@ function ui(v){
     var want=['clear','softday','paper','evening','night','relief'];
     $('strip').innerHTML=v.scenes.filter(function(s){return want.indexOf(s.id)>=0}).map(function(s){return'<button data-id="'+s.id+'" aria-pressed="'+(s.id===v.sceneId)+'"><i style="background:'+s.swatch+'"></i>'+esc(s.id==='night'?'Night':s.name)+'</button>'}).join('');
   }
-  segSet($('fmode'),v.focus.mode);$('fnote').textContent=FM[v.focus.mode][1];$('fsl').hidden=$('flvBox').hidden=v.focus.mode==='off';segSet($('flv'),v.focus.level);$('flvNote').textContent=v.focus.level==='extra'&&v.method==='overlay'?'Extra needs the Precise method under Mac. Until then it looks like Normal.':FL[v.focus.level][1];SL.fstr.set(v.focus.strength);SL.fsize.set(v.focus.size);SL.fsize.el.hidden=v.focus.mode==='window';
+  segSet($('fmode'),v.focus.mode);$('fnote').textContent=FM[v.focus.mode][1];$('fsl').hidden=$('fout').hidden=$('flvBox').hidden=v.focus.mode==='off';segSet($('flv'),v.focus.level);$('flvNote').textContent=v.focus.level==='extra'&&v.method==='overlay'?'Extra needs the Precise method under Mac. Until then it looks like Normal.':FL[v.focus.level][1];SL.fstr.set(v.focus.strength);SL.fsize.set(v.focus.size);SL.fsize.el.hidden=v.focus.mode==='window';
   $('brOn').checked=v.breaks.on;$('brNote').textContent=v.breaks.on?'Next in about '+v.breakIn+' min':'The screen fades down, then back';$('brsl').hidden=!v.breaks.on;SL.every.set(v.breaks.every);SL.secs.set(v.breaks.secs);
   var A=v.auto,nm={day:'Day',evening:'Evening',night:'Night'};
   $('auOn').checked=A.on;$('auSun').checked=A.sun;$('loc').hidden=!A.sun;$('auNote').textContent=A.on?'Now: '+nm[v.blockNow]:'Scenes switch at set times';SL.fade.set(A.fade);
