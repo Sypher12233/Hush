@@ -8,7 +8,7 @@ A macOS menu bar app for light-sensitive eyes, with a desktop card of quotes tha
 
 - **Light:** warmth, dimming below the normal minimum, softer whites, lower contrast, colour tints, greyscale
 - **Scenes:** eight built in, plus your own, switched by hand, by time of day, by sunrise and sunset, or per app
-- **Focus:** a reading strip, a spotlight, or dim everything except the active window
+- **Focus:** a reading strip, a spotlight, or dim everything except the active window. The focus can match your scene, show at normal brightness, or be extra bright while the rest stays dim
 - **Monitor control:** real brightness, contrast and volume of external monitors, all matching your Mac's display or one at a time, with the brightness and volume keys
 - **Mac controls:** Night Shift, dark mode, True Tone, keyboard backlight
 - **Eye breaks** and a gentle brighten after sleep

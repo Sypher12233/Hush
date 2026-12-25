@@ -306,7 +306,7 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
     NSMutableDictionary *baseTables;                    // display id -> the calibration that was there before Hush
     NSMutableDictionary *filterWins, *focusWins;        // display id -> window
     NSMutableArray *restWins, *restLabels;
-    NSString *focusMode; double focusStrength, focusSize;
+    NSString *focusMode, *focusBuilt; double focusStrength, focusSize, aroundK; NSArray *aroundIds;
     NSPoint lastMouse; NSRect lastFront; int focusFrame;
     BOOL webReady, pinned, mini, grayByUs, darkByUs; int restLeft;
     double scrollSum; NSTimeInterval closedAt;
@@ -320,7 +320,7 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
 
 - (void)applicationDidFinishLaunching:(NSNotification *)n {
     baseTables = [NSMutableDictionary dictionary]; filterWins = [NSMutableDictionary dictionary]; focusWins = [NSMutableDictionary dictionary];
-    restWins = [NSMutableArray array]; restLabels = [NSMutableArray array]; focusMode = @"off";
+    restWins = [NSMutableArray array]; restLabels = [NSMutableArray array]; focusMode = @"off"; aroundK = 1;
     screens = [NSMutableArray array]; pending = [NSMutableDictionary dictionary]; mutedAt = [NSMutableDictionary dictionary]; softDim = [NSMutableDictionary dictionary];
     ddc = dispatch_queue_create("hush.ddc", DISPATCH_QUEUE_SERIAL);
     // stay awake in the background (otherwise macOS slows the timers of apps without a window) and never be closed to save memory
@@ -428,6 +428,7 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
         [self showFilter:a[@"color"] on:a[@"ids"]];
     } else if ([op isEqualToString:@"restore"]) { [self hideFilters]; [self restoreTables]; }
     else if ([op isEqualToString:@"focus"]) { focusMode = a[@"mode"]; focusStrength = [a[@"strength"] doubleValue]; focusSize = [a[@"size"] doubleValue]; [self setupFocus]; }
+    else if ([op isEqualToString:@"around"]) { aroundIds = a[@"ids"]; aroundK = [a[@"k"] doubleValue]; [self paintFocus]; }
     else if ([op isEqualToString:@"dark"]) [self sceneDark:a[@"on"]];
     else if ([op isEqualToString:@"bright"]) WriteSystem(@"brightness", [a[@"value"] doubleValue]);
     else if ([op isEqualToString:@"system"]) { if ([a[@"key"] isEqualToString:@"dark"]) [self owe:@"dark" to:(darkByUs = NO)]; WriteSystem(a[@"key"], [a[@"value"] doubleValue]); }
@@ -511,31 +512,45 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
 
 // ---------------------------------------------------------------- focus modes
 - (void)setupFocus {
-    [focusTimer invalidate]; focusTimer = nil;
-    for (NSNumber *k in focusWins) [focusWins[k] orderOut:nil];
-    [focusWins removeAllObjects];
-    if ([focusMode isEqualToString:@"off"]) return;
+    BOOL same = focusTimer && [focusBuilt isEqualToString:focusMode] && focusWins.count == [NSScreen screens].count;
+    for (NSScreen *s in [NSScreen screens]) { NSWindow *w = focusWins[@(ScreenID(s))]; if (!w || !NSEqualRects(w.frame, s.frame)) same = NO; }
+    lastMouse = NSMakePoint(-1, -1); lastFront = NSMakeRect(-1, -1, 0, 0); focusFrame = 0;
+    if (same) { [self paintFocus]; [self moveFocus]; return; }   // only a slider moved
+    [focusTimer invalidate]; focusTimer = nil; focusBuilt = focusMode;
+    NSArray *old = [focusWins allValues]; [focusWins removeAllObjects];
+    if ([focusMode isEqualToString:@"off"]) { for (NSWindow *w in old) [w orderOut:nil]; return; }
     for (NSScreen *s in [NSScreen screens]) {
         NSWindow *w = Overlay(s, NSStatusWindowLevel);
         NSView *v = w.contentView; v.wantsLayer = YES;
         CALayer *l;
-        if ([focusMode isEqualToString:@"window"]) {
-            CAShapeLayer *sh = [CAShapeLayer layer]; sh.fillRule = kCAFillRuleEvenOdd; sh.fillColor = [[NSColor colorWithWhite:0 alpha:focusStrength] CGColor]; l = sh;
-        } else {
+        if ([focusMode isEqualToString:@"window"]) { CAShapeLayer *sh = [CAShapeLayer layer]; sh.fillRule = kCAFillRuleEvenOdd; l = sh; }
+        else {
             CAGradientLayer *g = [CAGradientLayer layer];
-            id dark = (__bridge id)[[NSColor colorWithWhite:0 alpha:focusStrength] CGColor], none = (__bridge id)[[NSColor colorWithWhite:0 alpha:0] CGColor];
-            if ([focusMode isEqualToString:@"spot"]) { g.type = kCAGradientLayerRadial; g.colors = @[none, none, dark]; g.locations = @[@0, @0.7, @1]; }
-            else { g.colors = @[dark, dark, none, none, dark, dark]; g.startPoint = CGPointMake(0.5, 0); g.endPoint = CGPointMake(0.5, 1); }
+            if ([focusMode isEqualToString:@"spot"]) { g.type = kCAGradientLayerRadial; g.locations = @[@0, @0.7, @1]; }
+            else { g.startPoint = CGPointMake(0.5, 0); g.endPoint = CGPointMake(0.5, 1); }
             l = g;
         }
         l.frame = CGRectMake(0, 0, s.frame.size.width, s.frame.size.height);
         [v.layer addSublayer:l];
-        focusWins[@(ScreenID(s))] = w; [w orderFrontRegardless];
+        focusWins[@(ScreenID(s))] = w;
     }
-    lastMouse = NSMakePoint(-1, -1); lastFront = NSMakeRect(-1, -1, 0, 0); focusFrame = 0;
+    [self paintFocus]; [self moveFocus];
+    for (NSNumber *k in focusWins) [focusWins[k] orderFrontRegardless];
+    // the old ones go a moment later, so a brighter focus never shows on the whole screen in between
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ for (NSWindow *w in old) [w orderOut:nil]; });
     focusTimer = [NSTimer timerWithTimeInterval:([focusMode isEqualToString:@"window"] ? 0.12 : 1.0 / 60) target:self selector:@selector(moveFocus) userInfo:nil repeats:YES];
     [[NSRunLoop mainRunLoop] addTimer:focusTimer forMode:NSRunLoopCommonModes];
-    [self moveFocus];
+}
+- (void)paintFocus {   // how dark the surroundings are: the slider, plus whatever the engine took off the scene to brighten the focus
+    [CATransaction begin]; [CATransaction setDisableActions:YES];
+    for (NSNumber *k in focusWins) {
+        NSWindow *w = focusWins[k]; CALayer *l = [w.contentView.layer.sublayers lastObject];
+        double alpha = 1 - (1 - focusStrength) * ([aroundIds containsObject:k] ? aroundK : 1);
+        id dark = (__bridge id)[[NSColor colorWithWhite:0 alpha:alpha] CGColor], none = (__bridge id)[[NSColor colorWithWhite:0 alpha:0] CGColor];
+        if ([focusBuilt isEqualToString:@"window"]) ((CAShapeLayer *)l).fillColor = (__bridge CGColorRef)dark;
+        else ((CAGradientLayer *)l).colors = [focusBuilt isEqualToString:@"spot"] ? @[none, none, dark] : @[dark, dark, none, none, dark, dark];
+    }
+    [CATransaction commit];
 }
 
 - (NSRect)frontWindow {

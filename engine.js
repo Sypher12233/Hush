@@ -27,7 +27,7 @@ var E = (function () {
   var DEFAULTS = {
     v: 2, welcomed: false, on: true, sceneId: 'clear', look: look(), custom: [],   // nothing changes on screen before the welcome page is done
     method: 'gamma', excluded: [],
-    focus: { mode: 'off', strength: 55, size: 35 },
+    focus: { mode: 'off', strength: 55, size: 35, level: 'scene' },   // level: how bright the focus is (scene, normal, extra)
     auto: { on: false, sun: false, lat: 51.48, lon: 0, fade: 20,
       blocks: [{ id: 'day', scene: 'softday', at: 420 }, { id: 'evening', scene: 'evening', at: 1080 }, { id: 'night', scene: 'night', at: 1320 }] },
     rules: [], breaks: { on: false, every: 20, secs: 20 },
@@ -41,7 +41,8 @@ var E = (function () {
   var ruleHit = null, base = null, lastBlock = null;
   var comparing = false, pauseUntil = 0, wakeT = 0;
   var workMs = 0, lastStep = 0, breakEnd = 0, lastOut = null, lastPush = 0, grayOut = false;
-  var WAKE_MS = 14000;
+  var glow = { lift: 0, extra: 0 }, glowFrom = glow, glowTo = glow, glowT = 0, lastAround = '', lastK = 1;
+  var WAKE_MS = 14000, GLOW_MS = 600, EXTRA = 1.6;
 
   var api = { now: function () { return Date.now(); } };
 
@@ -69,11 +70,14 @@ var E = (function () {
   }
   function mix(a, b, p) { var r = {}, k; for (k in a) r[k] = a[k] + (b[k] - a[k]) * p; return r; }
 
-  function curve(v, mul) {
+  // Extra: raises dark and middle tones. White is already as bright as the screen's own setting allows.
+  function boost(x, e) { var p = 1 + (EXTRA - 1) * e; return p * x / (1 + (p - 1) * x); }
+  function curve(v, mul, e) {
     var w = v.whites / 100, c = v.contrast / 100, d = (1 - 0.85 * v.dim / 100) * mul;
     var cap = 1 - 0.45 * w, k = 0.55 - 0.25 * w, p = (1 - k) / (cap - k);
     var kr = warmRGB(v.warm), ch = [kr[0] * v.tr, kr[1] * v.tg, kr[2] * v.tb];
     function f(x) {
+      if (e) x = boost(x, e);
       if (x > k) { var t = (x - k) / (1 - k); x = k + (cap - k) * (p * t / (1 + (p - 1) * t)); }
       return (x * (1 - 0.30 * c) + 0.12 * c) * d;
     }
@@ -84,8 +88,12 @@ var E = (function () {
   }
   function white(v, mul) { var c = curve(v, mul === undefined ? 1 : mul), y = c.f(1); return c.ch.map(function (m) { return Math.min(1, y * m); }); }
   function neutral(v, mul) { return mul > 0.999 && v.warm < 0.05 && v.dim < 0.05 && v.whites < 0.05 && v.contrast < 0.05 && v.tr > 0.999 && v.tg > 0.999 && v.tb > 0.999; }
-  function tables(v, mul) {
-    var c = curve(v, mul), out = [[], [], []];
+  // What the focus shows: the scene without its dimming and softer whites. Warmth, tint and contrast stay.
+  function lifted(v, n) { var r = mix(v, v, 0); r.dim *= 1 - n; r.whites *= 1 - n; return r; }
+  // Lifting works on the whole screen, so the surroundings are darkened by this much to stay as they were.
+  function around(v, mul, g) { return Math.min(1, Math.max.apply(null, white(v, mul)) / Math.max.apply(null, white(lifted(v, g.lift), mul)) * 0.5 / boost(0.5, g.extra)); }
+  function tables(v, mul, e) {
+    var c = curve(v, mul, e), out = [[], [], []];
     for (var i = 0; i < 256; i++) { var y = c.f(i / 255); for (var j = 0; j < 3; j++) out[j].push(+Math.min(1, y * c.ch[j]).toFixed(5)); }
     return out;
   }
@@ -218,13 +226,29 @@ var E = (function () {
     var p = (now - wakeT) / WAKE_MS; if (p >= 1) { wakeT = 0; return 1; }
     p = clamp(p, 0, 1); return 0.35 + 0.65 * p * p * (3 - 2 * p);
   }
+  function runGlow(now) {   // true while the focus is changing brightness
+    var f = S.focus, on = f.mode !== 'off' && filtering(), lift = f.mode !== 'off' && f.level !== 'scene' ? 1 : 0, extra = on && f.level === 'extra' && S.method === 'gamma' ? 1 : 0;
+    if (lift !== glowTo.lift || extra !== glowTo.extra) { glowFrom = glow; glowTo = { lift: lift, extra: extra }; glowT = now; }
+    if (glow === glowTo) return false;
+    var p = clamp((now - glowT) / GLOW_MS, 0, 1);
+    glow = p >= 1 ? glowTo : mix(glowFrom, glowTo, p * p * (3 - 2 * p));
+    return true;
+  }
   function emit(now) {
     var mul = wakeMul(now), ids = env.displays.filter(function (d) { return S.excluded.indexOf(d.name) < 0; }).map(function (d) { return d.id; });
-    if (neutral(cur, mul)) { if (lastOut !== 'none') { act({ op: 'restore' }); lastOut = 'none'; } return; }
+    var k = +around(cur, mul, glow).toFixed(4), key = k + ':' + ids, darker = k < lastK, send = key !== lastAround;
+    function sendAround() { if (send) act({ op: 'around', ids: ids, k: k }); }
+    lastAround = key; lastK = k;
+    if (darker) sendAround();         // always darken first, so nothing flashes
+    paint(now, lifted(cur, glow.lift), mul, ids);
+    if (!darker) sendAround();
+  }
+  function paint(now, v, mul, ids) {
+    if (neutral(v, mul) && !glow.extra) { if (lastOut !== 'none') { act({ op: 'restore' }); lastOut = 'none'; } return; }
     if (S.method === 'overlay') {
-      act({ op: 'overlay', ids: ids, color: overlayFor(cur, mul), reset: lastOut !== 'overlay' }); lastOut = 'overlay';
+      act({ op: 'overlay', ids: ids, color: overlayFor(v, mul), reset: lastOut !== 'overlay' }); lastOut = 'overlay';
     } else {
-      var t = tables(cur, mul); act({ op: 'gamma', ids: ids, r: t[0], g: t[1], b: t[2], reset: lastOut !== 'gamma' }); lastOut = 'gamma';
+      var t = tables(v, mul, glow.extra); act({ op: 'gamma', ids: ids, r: t[0], g: t[1], b: t[2], reset: lastOut !== 'gamma' }); lastOut = 'gamma';
     }
     lastPush = now;
   }
@@ -267,6 +291,8 @@ var E = (function () {
       if (a.mode) S.focus.mode = a.mode;
       if (a.strength !== undefined) S.focus.strength = clamp(a.strength, 10, 95);
       if (a.size !== undefined) S.focus.size = clamp(a.size, 5, 100);
+      if (/^(scene|normal|extra)$/.test(a.level || '')) S.focus.level = a.level;
+      if (S.focus.mode === 'off' && (glow.lift || glow.extra)) { glow = glowTo = { lift: 0, extra: 0 }; emit(api.now()); }   // back to the scene before the dark surroundings go
       sendFocus(); needSave = dirty = true;
     },
     auto: function (a) {
@@ -376,7 +402,7 @@ var E = (function () {
     }
     S = d; S.look = look(S.look);
     if (!Array.isArray(S.auto.blocks) || S.auto.blocks.length !== 3) S.auto.blocks = clone(DEFAULTS.auto.blocks);
-    acts = []; cur = vec(LOOK0); ruleHit = base = lastBlock = lastOut = null; grayOut = comparing = false; pauseUntil = wakeT = workMs = breakEnd = 0; lastStep = 0;
+    acts = []; cur = vec(LOOK0); ruleHit = base = lastBlock = lastOut = null; grayOut = comparing = false; pauseUntil = wakeT = workMs = breakEnd = 0; lastStep = 0; glow = glowFrom = glowTo = { lift: 0, extra: 0 }; lastAround = ''; lastK = 1;
     go(1500); sendPrefs(S.keys); act({ op: 'panel', pinned: S.pinned, mini: S.mini });
     ['order', 'own', 'hidden'].forEach(function (k) { if (!Array.isArray(S.quotes[k])) S.quotes[k] = []; });
     if (!S.quotes.log || typeof S.quotes.log !== 'object') S.quotes.log = {};
@@ -407,17 +433,17 @@ var E = (function () {
       if (Q.start && Math.floor((now - Q.start) / 60000) !== Math.floor((now - dt - Q.start) / 60000)) { Q.seen = now; cardDirty = needSave = dirty = true; if (now - Q.start >= 12 * 36e5) endSession(now); }
     }
 
-    var waking = !!wakeT;
+    var waking = !!wakeT, glowing = runGlow(now);
     if (animating) {
       var p = dur ? clamp((now - t0) / dur, 0, 1) : 1;
       cur = mix(from, to, p * p * (3 - 2 * p));
       if (p >= 1) { cur = to; animating = false; }
       emit(now);
-    } else if (waking) emit(now);
+    } else if (waking || glowing) emit(now);
     else if (lastOut !== 'none' && now - lastPush > 8000) emit(now);  // macOS sometimes resets the table by itself
 
     if (needSave) { act({ op: 'save', json: JSON.stringify(S) }); needSave = false; }
-    var r = { actions: acts, next: (animating && dur <= 20000) || wakeT ? 33 : 1000 };
+    var r = { actions: acts, next: (animating && dur <= 20000) || wakeT || glow !== glowTo ? 33 : 1000 };
     if (cardDirty && lib().length) { r.card = cardView(now); cardDirty = false; }
     if (dirty) { r.view = view(now); dirty = false; }
     acts = []; return JSON.stringify(r);
@@ -456,7 +482,7 @@ var E = (function () {
     }
   };
 
-  api._ = { white: white, vec: vec, tables: tables, sun: sun, look: look, stats: stats, overlayFor: overlayFor, state: function () { return S; }, cur: function () { return cur; }, BUILTIN: BUILTIN };
+  api._ = { lifted: lifted, around: around, white: white, vec: vec, tables: tables, sun: sun, look: look, stats: stats, overlayFor: overlayFor, state: function () { return S; }, cur: function () { return cur; }, BUILTIN: BUILTIN };
   return api;
 })();
 if (typeof module !== 'undefined') module.exports = E;

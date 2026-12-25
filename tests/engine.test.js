@@ -93,6 +93,21 @@ cmd('screen', { key: '*', ctl: 'bright', value: 25 }); A.equal(step().actions.fi
 cmd('screen', { key: '*', ctl: 'contrast', value: 25 }); cmd('screen', { key: 'a', ctl: 'volume', value: 5 }); cmd('screen', { key: 'zz', ctl: 'bright', value: 5 }); A.equal(step().actions.filter(a => a.op == 'screen').length, 1);   // only what a screen has
 cmd('prefs', { keys: true }); r = step(); A.equal(r.actions.find(a => a.op == 'prefs').ask, true); E.init(r.actions.find(a => a.op == 'save').json); A.equal(step().actions.find(a => a.op == 'prefs').keys, true);
 cmd('scene', { id: 'clear' }); run(1500); step(); cmd('redraw'); A(step().actions.some(a => a.op == 'restore'));
+// a brighter focus: the scene's dimming moves from the whole screen to the surroundings, which never get brighter
+E.init(USED); cmd('displays', D); cmd('scene', { id: 'relief' }); run(1500);
+const last = (r, op) => r.filter(a => a.op == op).pop(), scn = I.tables(I.cur(), 1), top = t => Math.max(t.r[255], t.g[255], t.b[255]);
+cmd('focus', { mode: 'spot', level: 'normal' }); r = run(1000, 33); let gm = last(r, 'gamma'), ar = last(r, 'around'); A(top(gm) > .85, top(gm)); A(ar.k < .6); A.deepEqual(ar.ids, [1, 2]);
+gm.r.forEach((y, i) => A(y * ar.k <= scn[0][i] + .002, i)); A(Math.abs(gm.r[255] * ar.k - scn[0][255]) < .002);
+let gl = null, kk = null; r.forEach(a => { if (a.op == 'gamma') gl = a.r[255]; if (a.op == 'around') kk = a.k; if (gl && kk) A(gl * kk <= scn[0][255] + .002); });   // not even for one step of the fade
+cmd('focus', { level: 'extra' }); r = run(1000, 33); A(last(r, 'gamma').r[128] > gm.r[128] * 1.1); A(last(r, 'around').k < ar.k); A(Math.abs(last(r, 'gamma').r[255] - gm.r[255]) < .001);
+r = run(9000, 1000); A(!r.some(a => a.op == 'around'));                                         // steady: nothing resent
+cmd('exclude', { name: 'Dell', value: true }); A.deepEqual(last(step().actions, 'around').ids, [1]); cmd('exclude', { name: 'Dell' }); step();
+cmd('on', { value: false }); r = run(3000, 33); A(last(r, 'restore')); A.equal(last(r, 'around').k, 1); cmd('on'); run(1500, 33);
+cmd('focus', { mode: 'off' }); r = step().actions; A(r.findIndex(a => a.op == 'gamma') < r.findIndex(a => a.op == 'focus')); A(Math.abs(r.find(a => a.op == 'gamma').r[255] - scn[0][255]) < .002); A.equal(r.find(a => a.op == 'around').k, 1);   // dims first, then the surroundings go
+cmd('scene', { id: 'clear' }); run(1500); cmd('focus', { mode: 'window' }); r = run(1000, 33); A(last(r, 'gamma').r[128] > .55);   // Extra also works with no filter
+cmd('method', { value: 'overlay' }); run(1000, 33); cmd('scene', { id: 'ember' }); r = run(1500, 33); A(last(r, 'around').k < .5); A(last(r, 'overlay').color.a > .5);
+cmd('focus', { level: 'zz' }); A.equal(step().view.focus.level, 'extra'); E.init('{"welcomed":true,"focus":{"mode":"spot"}}'); A.equal(step().view.focus.level, 'scene');
+cmd('displays', D); cmd('auto', { on: true }); run(3000); const at0 = I.state().sceneId; cmd('focus', { level: 'normal' }); run(1000, 33); A.equal(I.state().sceneId, at0);
 // window placement: on screen, clear of widgets whenever that is possible, stable, and shrinks only when it must
 const fit = q => JSON.parse(E.fit(JSON.stringify(Object.assign({ min: 280, spot: [0.02, 0.96], avoid: [] }, q)))), hit = (a, b) => a[0] < b[0] + b[2] && a[0] + a[2] > b[0] && a[1] < b[1] + b[3] && a[1] + a[3] > b[1];
 const air = [0, 0, 1470, 900], W = [[20, 700, 170, 170], [200, 700, 350, 170], [20, 340, 350, 340]];
