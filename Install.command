@@ -1,7 +1,7 @@
 #!/bin/bash
 # Builds Hush on this Mac and puts it in your own Applications folder.
 cd "$(dirname "$0")" || exit 1
-echo "Installing Hush"
+if [ -d "$HOME/Applications/Hush.app" ]; then echo "Updating Hush. Your settings are kept."; else echo "Installing Hush for the first time"; fi
 if ! xcrun --find clang >/dev/null 2>&1; then
   echo "Apple's free Command Line Tools are needed. A window will open: click Install."
   echo "When it finishes, run this again."
