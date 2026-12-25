@@ -327,11 +327,11 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
     NSTimer *placeTimer; HushDrag *panelDrag;
     NSTimer *ticker, *focusTimer, *sysTimer, *restTimer;
     NSMutableDictionary *baseTables;                    // display id -> the calibration that was there before Hush
-    NSMutableDictionary *filterWins, *focusWins, *underWins, *backWins;   // display id -> window. underWins: the dark layer right behind the active window. backWins: right above the wallpaper, behind lit Stage Manager apps
+    NSMutableDictionary *filterWins, *focusWins, *underWins, *backWins, *deskWins;   // display id -> window. underWins: the dark layer right behind the active window. backWins: right above the wallpaper, behind lit Stage Manager apps. deskWins: between the wallpaper and lit widgets
     NSMutableArray *restWins, *restLabels;
     NSString *focusMode, *focusBuilt; double focusStrength, focusSize, aroundK; NSArray *aroundIds; NSNumber *revealed; id focusScroll, focusScrollOwn; double focusSum;
     NSPoint lastMouse; NSInteger stackFront; NSMutableDictionary *stackTries; NSMutableSet *holed;   // holed: displays where macOS does not keep the dark layer in place, so the top layer has a hole instead
-    NSNumber *litDock, *litSide, *wideDock, *fadeDock, *fadeSide; NSTimeInterval dockFade, sideFade;   // lit: the screen whose Dock or Stage Manager apps the pointer is on
+    NSNumber *litDock, *litSide, *wideDock, *fadeDock, *fadeSide; NSTimeInterval dockFade, sideFade; NSNumber *litDesk, *fadeDesk; NSTimeInterval deskFade, widgetsAt; NSArray *widgets; int widgetLevel;   // lit: the screen whose Dock or Stage Manager apps the pointer is on
     BOOL webReady, pinned, mini, grayByUs, darkByUs; int restLeft;
     double scrollSum; NSTimeInterval closedAt;
     NSURL *savePath, *runMark;
@@ -343,7 +343,7 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
 }
 
 - (void)applicationDidFinishLaunching:(NSNotification *)n {
-    baseTables = [NSMutableDictionary dictionary]; filterWins = [NSMutableDictionary dictionary]; focusWins = [NSMutableDictionary dictionary]; underWins = [NSMutableDictionary dictionary]; backWins = [NSMutableDictionary dictionary];
+    baseTables = [NSMutableDictionary dictionary]; filterWins = [NSMutableDictionary dictionary]; focusWins = [NSMutableDictionary dictionary]; underWins = [NSMutableDictionary dictionary]; backWins = [NSMutableDictionary dictionary]; deskWins = [NSMutableDictionary dictionary];
     restWins = [NSMutableArray array]; restLabels = [NSMutableArray array]; focusMode = @"off"; aroundK = 1;
     screens = [NSMutableArray array]; pending = [NSMutableDictionary dictionary]; mutedAt = [NSMutableDictionary dictionary]; softDim = [NSMutableDictionary dictionary];
     ddc = dispatch_queue_create("hush.ddc", DISPATCH_QUEUE_SERIAL);
@@ -541,14 +541,14 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
     lastMouse = NSMakePoint(-1, -1);
     if (same) { [self paintFocus:NO]; [self moveFocus]; return; }   // only a slider moved
     [focusTimer invalidate]; focusTimer = nil; focusBuilt = focusMode; revealed = nil; [self watchFocusScroll:![focusMode isEqualToString:@"off"]];
-    NSArray *old = [[[focusWins allValues] arrayByAddingObjectsFromArray:[underWins allValues]] arrayByAddingObjectsFromArray:[backWins allValues]]; [focusWins removeAllObjects]; [underWins removeAllObjects]; [backWins removeAllObjects];
-    stackTries = [NSMutableDictionary dictionary]; holed = [NSMutableSet set]; stackFront = 0; litDock = litSide = wideDock = fadeDock = fadeSide = nil;
+    NSArray *old = [[[focusWins allValues] arrayByAddingObjectsFromArray:[underWins allValues]] arrayByAddingObjectsFromArray:[[backWins allValues] arrayByAddingObjectsFromArray:[deskWins allValues]]]; [focusWins removeAllObjects]; [underWins removeAllObjects]; [backWins removeAllObjects]; [deskWins removeAllObjects];
+    stackTries = [NSMutableDictionary dictionary]; holed = [NSMutableSet set]; stackFront = 0; litDock = litSide = wideDock = fadeDock = fadeSide = litDesk = fadeDesk = nil;
     if ([focusMode isEqualToString:@"off"]) { for (NSWindow *w in old) [w orderOut:nil]; return; }
     for (NSScreen *s in [NSScreen screens]) {
         NSWindow *w = Overlay(s, NSStatusWindowLevel);
         NSView *v = w.contentView; v.wantsLayer = YES;
         CALayer *l;
-        if ([focusMode isEqualToString:@"window"]) { l = [CAShapeLayer layer]; CALayer *dock = [CAShapeLayer layer]; dock.frame = CGRectMake(0, 0, s.frame.size.width, s.frame.size.height); [v.layer addSublayer:dock]; underWins[@(ScreenID(s))] = [self underOn:s]; NSWindow *back = [self underOn:s]; back.level = CGWindowLevelForKey(kCGDesktopIconWindowLevelKey) + 1; backWins[@(ScreenID(s))] = back; }
+        if ([focusMode isEqualToString:@"window"]) { l = [CAShapeLayer layer]; CALayer *dock = [CAShapeLayer layer]; dock.frame = CGRectMake(0, 0, s.frame.size.width, s.frame.size.height); [v.layer addSublayer:dock]; CALayer *soft = [CAShapeLayer layer]; soft.frame = dock.frame; [v.layer addSublayer:soft]; underWins[@(ScreenID(s))] = [self underOn:s]; NSWindow *back = [self underOn:s]; back.level = CGWindowLevelForKey(kCGDesktopIconWindowLevelKey) + 1; backWins[@(ScreenID(s))] = back; deskWins[@(ScreenID(s))] = [self underOn:s]; }
         else {
             CAGradientLayer *g = [CAGradientLayer layer];
             if ([focusMode isEqualToString:@"spot"]) { g.type = kCAGradientLayerRadial; g.locations = @[@0, @0.7, @1]; }
@@ -573,7 +573,7 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
 }
 - (NSWindow *)underOn:(NSScreen *)s {
     NSWindow *w = Overlay(s, NSNormalWindowLevel); w.contentView.wantsLayer = YES;
-    for (int i = 0; i < 2; i++) {   // first the patches over the Stage Manager apps, on their own so they can light up, then the rest
+    for (int i = 0; i < 3; i++) {   // first the patches over the Stage Manager apps, then those over the widgets, on their own so they can light up, then the rest
         CALayer *l = [CAShapeLayer layer]; l.frame = CGRectMake(0, 0, s.frame.size.width, s.frame.size.height); [w.contentView.layer addSublayer:l];
     }
     return w;
@@ -588,7 +588,13 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
         if ([focusBuilt isEqualToString:@"window"]) { ((CAShapeLayer *)l).fillColor = (__bridge CGColorRef)dark; CAShapeLayer *u = (CAShapeLayer *)[((NSWindow *)underWins[k]).contentView.layer.sublayers lastObject]; u.fillColor = (__bridge CGColorRef)dark;
             CAShapeLayer *dock = (CAShapeLayer *)[w.contentView.layer.sublayers firstObject]; dock.fillColor = (__bridge CGColorRef)dark; dock.opacity = [litDock isEqual:k] ? 0 : 1;
             CAShapeLayer *side = (CAShapeLayer *)[((NSWindow *)underWins[k]).contentView.layer.sublayers firstObject]; side.fillColor = (__bridge CGColorRef)dark; side.opacity = [litSide isEqual:k] ? 0 : 1;
-            CAShapeLayer *back = (CAShapeLayer *)[((NSWindow *)backWins[k]).contentView.layer.sublayers lastObject]; back.fillColor = (__bridge CGColorRef)dark; }
+            CAShapeLayer *back = (CAShapeLayer *)[((NSWindow *)backWins[k]).contentView.layer.sublayers lastObject]; back.fillColor = (__bridge CGColorRef)dark;
+            // Widgets come up softer than the active window. The wallpaper around them gets the rest of the darkness from behind, so it looks no different.
+            double veil = MIN(alpha, MAX(0.3, 0.4 * focusStrength)), rest = 1 - (1 - alpha) / (1 - veil);
+            id over = [litDesk isEqual:k] ? (__bridge id)[[NSColor colorWithWhite:0 alpha:veil] CGColor] : dark;
+            ((CAShapeLayer *)((NSWindow *)underWins[k]).contentView.layer.sublayers[1]).fillColor = (__bridge CGColorRef)over; ((CAShapeLayer *)w.contentView.layer.sublayers[1]).fillColor = (__bridge CGColorRef)over;
+            [CATransaction begin]; [CATransaction setDisableActions:YES];
+            ((CAShapeLayer *)[((NSWindow *)deskWins[k]).contentView.layer.sublayers lastObject]).fillColor = [[NSColor colorWithWhite:0 alpha:rest] CGColor]; [CATransaction commit]; }
         else ((CAGradientLayer *)l).colors = [focusBuilt isEqualToString:@"spot"] ? @[none, none, dark] : @[dark, dark, none, none, dark, dark];
     }
     [CATransaction commit];
@@ -675,6 +681,41 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
     if (!c) { if (litSide) { fadeSide = litSide; sideFade = end; } litSide = side; }
     wideDock = wide; [self paintFocus:YES];
 }
+// A click on the desktop lights up the widgets of that display, until another window or app is used.
+- (void)lightWidgets:(NSNumber *)k {
+    if (k == litDesk || [k isEqual:litDesk]) return;
+    if (litDesk) { fadeDesk = litDesk; deskFade = [NSDate timeIntervalSinceReferenceDate] + 0.3; }
+    litDesk = k; widgetsAt = 0; [self paintFocus:YES];
+}
+- (void)noteClick:(NSPoint)m {
+    NSNumber *k = nil; for (NSScreen *s in [NSScreen screens]) if (NSPointInRect(m, s.visibleFrame)) k = @(ScreenID(s));
+    if (!k) return;   // the menu bar and the Dock change nothing
+    double top = [[[NSScreen screens] firstObject] frame].size.height; int mine = getpid();
+    NSArray *list = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
+    for (NSDictionary *w in list) {
+        int layer = [w[(__bridge NSString *)kCGWindowLayer] intValue]; NSString *name = w[(__bridge NSString *)kCGWindowOwnerName]; CGRect r;
+        if (layer < 0 || (layer > 10 && ![name isEqual:@"Spotlight"]) || [w[(__bridge NSString *)kCGWindowOwnerPID] intValue] == mine || [w[(__bridge NSString *)kCGWindowAlpha] doubleValue] < 0.05) continue;
+        if (!CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)w[(__bridge NSString *)kCGWindowBounds], &r)) continue;
+        NSRect f = NSMakeRect(r.origin.x, top - r.origin.y - r.size.height, r.size.width, r.size.height);
+        if (NSPointInRect(m, f) && !([name isEqual:@"WindowManager"] && ![self cardOn:f])) { k = nil; break; }   // a window, or a Stage Manager app
+    }
+    [self lightWidgets:k];
+}
+// The parts of the widgets that no window covers
+- (CGPathRef)widgetPathOn:(NSScreen *)s behind:(NSArray *)windows CF_RETURNS_RETAINED {
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate]; NSRect f = s.frame; CGPathRef p = CGPathCreateMutable();
+    if (now - widgetsAt > 1) {
+        widgetsAt = now; NSArray *found = [self widgetFrames]; NSRect c = cardWin.frame;
+        BOOL card = cardWin.visible && !cardBig && !cardTop; if (card) widgetLevel = MIN(widgetLevel, (int)cardWin.level);
+        widgets = card ? [found arrayByAddingObject:@[@(c.origin.x), @(c.origin.y), @(c.size.width), @(c.size.height)]] : found;   // the quote card is one of them
+    }
+    for (NSArray *o in widgets) {
+        NSRect r = NSIntersectionRect(NSIntegralRect([self rect:o]), s.visibleFrame); if (NSIsEmptyRect(r)) continue;
+        CGPathRef one = CGPathCreateWithRect(CGRectOffset(r, -f.origin.x, -f.origin.y), NULL); p = Combine(pJoin, p, one, NO); CGPathRelease(one);
+    }
+    for (NSValue *o in windows) if (NSIntersectsRect(o.rectValue, f)) { CGPathRef one = CGPathCreateWithRect(CGRectOffset(o.rectValue, -f.origin.x, -f.origin.y), NULL); p = Combine(pCut, p, one, NO); CGPathRelease(one); }
+    return p;
+}
 // Window mode. The dark layer sits directly behind the active window, so macOS moves the window over it with no lag.
 // What floats above ordinary windows (menu bar, Dock, floating windows of other apps) is darkened by a second layer on top.
 // If macOS does not keep the first layer in place, the top layer covers everything and has a hole that follows the window.
@@ -685,7 +726,7 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
     double top = [[[NSScreen screens] firstObject] frame].size.height;   // CG counts from the top, AppKit from the bottom
     NSInteger front = 0; NSRect fr = NSZeroRect;
     NSMutableSet *seen = [NSMutableSet set], *above = [NSMutableSet set], *early = [NSMutableSet set], *late = [NSMutableSet set];   // displays: layer found, found above the active window, other windows over the layer listed before and after the active one
-    NSMutableArray *floats = [NSMutableArray array], *panels = [NSMutableArray array];
+    NSMutableArray *floats = [NSMutableArray array], *panels = [NSMutableArray array], *plain = [NSMutableArray array];
     NSMutableDictionary *cards = [NSMutableDictionary dictionary];   // display id -> places of the Stage Manager apps
     NSMutableArray *boxes = [NSMutableArray array];   // where Stage Manager shows previews
     for (NSDictionary *w in list) {
@@ -711,8 +752,9 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
         NSNumber *mine = ours[no]; if (mine) { [seen addObject:mine]; if (!front) [above addObject:mine]; continue; }
         BOOL preview = NO;   // after a click on the desktop every window of the front app can be a small preview at the side. None of them is the active window
         if (!front && owner == pid) for (NSValue *o in boxes) if (NSContainsRect(o.rectValue, f)) { preview = YES; break; }
-        if (!front && !preview && owner == pid && r.size.width >= 80 && r.size.height >= 60) { front = [no integerValue]; fr = f; continue; }
+        if (!front && !preview && owner == pid && r.size.width >= 80 && r.size.height >= 60) { front = [no integerValue]; fr = f; [plain addObject:[NSValue valueWithRect:f]]; continue; }
         if (!card && [w[(__bridge NSString *)kCGWindowOwnerName] isEqual:@"WindowManager"]) continue;   // invisible helpers of Stage Manager do not count
+        if (!clear) [plain addObject:[NSValue valueWithRect:f]];
         if (!clear) for (NSNumber *k in underWins) if (![seen containsObject:k]) { NSRect c = NSIntersectionRect(f, [underWins[k] frame]); if (c.size.width > 20 && c.size.height > 20) [front ? late : early addObject:k]; }
     }
     // Each display is looked after by itself. Where the active window is, the layer goes right behind it. Elsewhere it goes over every ordinary window.
@@ -765,12 +807,18 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
             if (!back.visible) [back orderFrontRegardless];   // its level keeps it below every window
             rest = Combine(pCut, rest, apps, NO); if (hole) dark = Combine(pCut, dark, apps, YES);
         } else if ([backWins[k] isVisible]) [backWins[k] orderOut:nil];
+        CGPathRef glow = CGPathCreateMutable(), none = CGPathCreateMutable(); NSWindow *desk = deskWins[k];
+        if (pCut && pJoin && ([litDesk isEqual:k] || (now < deskFade && [fadeDesk isEqual:k]))) {
+            CGPathRelease(glow); glow = [self widgetPathOn:s behind:plain]; rest = Combine(pCut, rest, glow, NO); if (hole) dark = Combine(pCut, dark, glow, YES);
+            desk.level = widgetLevel - 1; SetPath([desk.contentView.layer.sublayers lastObject], glow); if (!desk.visible) [desk orderFrontRegardless];
+        } else if (desk.visible) [desk orderOut:nil];
         if (hole) for (NSValue *o in panels) {   // Spotlight and the like float over everything and stay lit, whole
             NSRect r = o.rectValue; if (!NSIntersectsRect(r, f) || MIN(r.size.width, r.size.height) < 30 || r.size.width > f.size.width * 0.8 || r.size.height > f.size.height * 0.8) continue;
             CGPathRef one = Rounded(CGRectOffset(r, -f.origin.x, -f.origin.y), 20); dark = Combine(pCut, dark, one, YES); CGPathRelease(one);
         }
         NSArray *over = w.contentView.layer.sublayers, *under = ((NSWindow *)underWins[k]).contentView.layer.sublayers;
         SetPath(l, dark); SetPath([over firstObject], patch); SetPath([under lastObject], rest); SetPath([under firstObject], apps);
+        SetPath(over[1], hole ? glow : none); SetPath(under[1], hole ? none : glow); CGPathRelease(glow); CGPathRelease(none);
         CGPathRelease(dark); CGPathRelease(patch); CGPathRelease(rest); CGPathRelease(apps);
     }
     [CATransaction commit];
@@ -869,7 +917,8 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
 }
 - (void)frontChanged:(NSNotification *)n {
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(appSwitched) object:nil]; [self performSelector:@selector(appSwitched) withObject:nil afterDelay:0.25];
-    [self sendFront:n.userInfo[NSWorkspaceApplicationKey]]; if ([focusBuilt isEqualToString:@"window"]) [self moveFocus];
+    NSRunningApplication *now = n.userInfo[NSWorkspaceApplicationKey]; [self sendFront:now];
+    if ([focusBuilt isEqualToString:@"window"]) { if (![now.bundleIdentifier isEqualToString:@"com.apple.finder"]) [self lightWidgets:nil]; [self moveFocus]; }   // the desktop belongs to Finder
 }
 - (void)sendApps {
     NSMutableArray *l = [NSMutableArray array];
@@ -991,7 +1040,7 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
     return [self screenAt:[NSEvent mouseLocation]];
 }
 - (void)useScreen:(CGDirectDisplayID)d { if (!d || d == focusScreen) return; focusScreen = d; if (panel.visible) [self sendScreens]; }
-- (void)clickedSomewhere { if ([focusBuilt isEqualToString:@"window"]) { [self performSelector:@selector(moveFocus) withObject:nil afterDelay:0.02]; } clickedAt = [NSDate timeIntervalSinceReferenceDate]; [self useScreen:[self screenAt:[NSEvent mouseLocation]]]; }
+- (void)clickedSomewhere { if ([focusBuilt isEqualToString:@"window"]) { [self noteClick:[NSEvent mouseLocation]]; [self performSelector:@selector(moveFocus) withObject:nil afterDelay:0.02]; } clickedAt = [NSDate timeIntervalSinceReferenceDate]; [self useScreen:[self screenAt:[NSEvent mouseLocation]]]; }
 - (void)appSwitched {
     if ([NSDate timeIntervalSinceReferenceDate] - clickedAt < 0.8) return;   // it came from a click, which already says which screen
     NSRect f = [self frontWindow]; if (!NSIsEmptyRect(f)) [self useScreen:[self screenAt:NSMakePoint(NSMidX(f), NSMidY(f))]];
@@ -1339,6 +1388,7 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
 
 // Desktop widgets are ordinary windows below level 0. Only their owner, level and frame are read, which needs no permission.
 - (NSArray *)widgetFrames {
+    widgetLevel = CGWindowLevelForKey(kCGDesktopIconWindowLevelKey) + 1; BOOL any = NO;   // the furthest back that a widget is
     NSMutableArray *out = [NSMutableArray array]; pid_t mine = [[NSProcessInfo processInfo] processIdentifier];
     double top = [[[NSScreen screens] firstObject] frame].size.height;
     NSArray *list = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, kCGNullWindowID));
@@ -1351,6 +1401,7 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
         if ([@[@"com.apple.finder", @"com.apple.dock", @"com.apple.WindowManager", @"com.apple.wallpaper.agent", @"com.apple.controlcenter", @"com.apple.systemuiserver"] containsObject:app ?: @""]) continue;   // desktop, Stage Manager and menu bar helpers
         NSRect a = NSMakeRect(r.origin.x, top - r.origin.y - r.size.height, r.size.width, r.size.height); BOOL backdrop = NO;
         for (NSScreen *s in [NSScreen screens]) if (NSIntersectsRect(a, s.frame) && (a.size.width > s.frame.size.width * 0.8 || a.size.height > s.frame.size.height * 0.8)) backdrop = YES;   // wallpaper or an invisible strip, no widget is this big
+        int layer = [w[(__bridge NSString *)kCGWindowLayer] intValue]; if (!backdrop) { widgetLevel = any ? MIN(widgetLevel, layer) : layer; any = YES; }
         if (!backdrop) [out addObject:@[@(a.origin.x), @(a.origin.y), @(a.size.width), @(a.size.height)]];
     }
     return out;

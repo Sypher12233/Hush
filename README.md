@@ -84,7 +84,7 @@ Focus darkens everything except the part you are using. Open the **Focus** tab, 
 
 - **Ruler:** a strip that follows the pointer, for reading line by line
 - **Spotlight:** a soft circle that follows the pointer
-- **Window:** the window you are using. The Dock and the apps at the side in Stage Manager light up while you point at them
+- **Window:** the window you are using. The Dock and the apps at the side in Stage Manager light up while you point at them. Click the desktop to light up your widgets, a little softer
 
 **2. Set the surroundings.** **Darkness around it** sets how dim they get. **Size** changes the strip or circle.
 
@@ -218,6 +218,12 @@ Hush makes no network requests. Settings stay in `~/Library/Application Support/
 ## Updates
 
 Newest first. To get the latest version, follow [Update](#update).
+
+### 1.8 (25 December 2026)
+
+| Issue | What changed |
+| --- | --- |
+| In **Window** focus, widgets stayed too dark to read after a click on the desktop | They light up, softer than the active window, until you use another window or app |
 
 ### 1.7.2 (25 December 2026)
 
