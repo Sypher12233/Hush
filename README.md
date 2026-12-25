@@ -227,6 +227,7 @@ Newest first. To get the latest version, follow [Update](#update).
 | --- | --- |
 | In **Spotlight** and **Ruler** focus, notifications were as dark as the rest of the screen | They stay bright in every focus mode, on every screen |
 | In Mission Control and App Exposé, only the active window was bright, so the others were hard to choose from | The dark goes away while you choose, then comes back around the window you picked |
+| In **Window** focus, a window went dark when it opened a list or dialog of its own, such as a browser's search suggestions | The window stays lit, and so does what it opened |
 
 ### 1.8 (25 December 2026)
 

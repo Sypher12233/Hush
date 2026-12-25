@@ -331,7 +331,7 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
     NSMutableArray *restWins, *restLabels;
     NSString *focusMode, *focusBuilt; double focusStrength, focusSize, aroundK; NSArray *aroundIds; NSNumber *revealed; id focusScroll, focusScrollOwn; double focusSum;
     NSPoint lastMouse; NSInteger stackFront; NSMutableDictionary *stackTries; NSMutableSet *holed;   // holed: displays where macOS does not keep the dark layer in place, so the top layer has a hole instead
-    NSNumber *litDock, *litSide, *wideDock, *fadeDock, *fadeSide; NSTimeInterval dockFade, sideFade; NSNumber *litDesk, *fadeDesk; NSTimeInterval deskFade, widgetsAt, askedAt, overviewAt; BOOL overview, wasOver, overDesk; NSNumber *askDesk; BOOL deskBare; NSArray *widgets; int widgetLevel;   // lit: the screen whose Dock or Stage Manager apps the pointer is on
+    NSNumber *litDock, *litSide, *wideDock, *fadeDock, *fadeSide; NSTimeInterval dockFade, sideFade; NSNumber *litDesk, *fadeDesk; NSTimeInterval deskFade, widgetsAt, askedAt, overviewAt; BOOL overview, wasOver, overDesk; NSInteger mainWin; pid_t mainPid; NSMutableSet *knownWins, *popWins; NSNumber *askDesk; BOOL deskBare; NSArray *widgets; int widgetLevel;   // lit: the screen whose Dock or Stage Manager apps the pointer is on
     BOOL webReady, pinned, mini, grayByUs, darkByUs; int restLeft;
     double scrollSum; NSTimeInterval closedAt;
     NSURL *savePath, *runMark;
@@ -542,7 +542,7 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
     if (same) { [self paintFocus:NO]; [self moveFocus]; return; }   // only a slider moved
     [focusTimer invalidate]; focusTimer = nil; focusBuilt = focusMode; revealed = nil; [self watchFocusScroll:![focusMode isEqualToString:@"off"]];
     NSArray *old = [[[[focusWins allValues] arrayByAddingObjectsFromArray:[lowWins allValues]] arrayByAddingObjectsFromArray:[underWins allValues]] arrayByAddingObjectsFromArray:[[backWins allValues] arrayByAddingObjectsFromArray:[deskWins allValues]]]; [focusWins removeAllObjects]; [lowWins removeAllObjects]; [underWins removeAllObjects]; [backWins removeAllObjects]; [deskWins removeAllObjects];
-    stackTries = [NSMutableDictionary dictionary]; holed = [NSMutableSet set]; stackFront = 0; litDock = litSide = wideDock = fadeDock = fadeSide = litDesk = fadeDesk = askDesk = nil; overview = wasOver = overDesk = NO;
+    stackTries = [NSMutableDictionary dictionary]; holed = [NSMutableSet set]; stackFront = 0; litDock = litSide = wideDock = fadeDock = fadeSide = litDesk = fadeDesk = askDesk = nil; overview = wasOver = overDesk = NO; mainWin = 0;
     widgetLevel = CGWindowLevelForKey(kCGDesktopIconWindowLevelKey) + 1;   // where the quote card is. Only ever lowered, so the layer behind never jumps in front of a widget
     if ([focusMode isEqualToString:@"off"]) { for (NSWindow *w in old) [w orderOut:nil]; return; }
     for (NSScreen *s in [NSScreen screens]) {
@@ -704,7 +704,7 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
         if ((layer != 18 && layer != 19) || !CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)w[(__bridge NSString *)kCGWindowBounds], &r)) continue;
         NSRect f = NSMakeRect(r.origin.x, top - r.origin.y - r.size.height, r.size.width, r.size.height); BOOL whole = NO;
         for (NSScreen *s in [NSScreen screens]) if (NSContainsRect(NSInsetRect(f, -1, -1), s.frame)) whole = YES;
-        if (!whole) continue;   // Stage Manager has small ones there too
+        if (!whole && layer == 19) continue;   // Stage Manager has small ones there too
         NSString *app = [[NSRunningApplication runningApplicationWithProcessIdentifier:[w[(__bridge NSString *)kCGWindowOwnerPID] intValue]] bundleIdentifier];
         if (layer == 18 && [app isEqualToString:@"com.apple.dock"]) over = YES;
         if (layer == 19 && [app isEqualToString:@"com.apple.WindowManager"]) choose = YES;
@@ -755,6 +755,28 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
     }
     CGPathRelease(edges); CGPathRelease(middle);
 }
+// The active window of the front app, given its windows from front to back as [number, frame]. A list, menu or dialog that opens over the active window belongs to it:
+// it is new, smaller, and mostly on top of it. Without this the window would go dark as soon as, say, a browser shows suggestions.
+- (NSInteger)mainOf:(NSArray *)own pid:(pid_t)pid {
+    if (!own.count) { mainWin = 0; return 0; }
+    NSRect was = NSZeroRect; for (NSArray *o in own) if ([o[0] integerValue] == mainWin) was = [o[1] rectValue];
+    if (pid != mainPid || !mainWin || NSIsEmptyRect(was)) {   // another app, or the window is gone: start afresh
+        mainPid = pid; mainWin = [own[0][0] integerValue]; knownWins = [NSMutableSet set]; popWins = [NSMutableSet set]; for (NSArray *o in own) [knownWins addObject:o[0]];
+        return mainWin;
+    }
+    NSMutableSet *there = [NSMutableSet set]; for (NSArray *o in own) [there addObject:o[0]];
+    [knownWins intersectSet:there]; [popWins intersectSet:there];
+    NSInteger now = 0; double size = was.size.width * was.size.height;
+    for (NSArray *o in own) {
+        if (now) { [knownWins addObject:o[0]]; [popWins removeObject:o[0]]; continue; }   // behind the active window: a window of its own
+        if ([o[0] integerValue] == mainWin || [knownWins containsObject:o[0]]) { now = [o[0] integerValue]; [knownWins addObject:o[0]]; continue; }
+        if ([popWins containsObject:o[0]]) continue;
+        NSRect f = [o[1] rectValue], c = NSIntersectionRect(f, was); double area = f.size.width * f.size.height;
+        if (area < size * 0.8 && c.size.width * c.size.height > area * 0.5) [popWins addObject:o[0]]; else { now = [o[0] integerValue]; [knownWins addObject:o[0]]; }
+    }
+    if (now != mainWin) [popWins removeAllObjects];
+    return mainWin = now;
+}
 - (void)followWindow {
     pid_t pid = [[[NSWorkspace sharedWorkspace] frontmostApplication] processIdentifier];
     NSMutableDictionary *ours = [NSMutableDictionary dictionary]; for (NSNumber *k in underWins) ours[@([underWins[k] windowNumber])] = k;   // window number -> display id
@@ -769,6 +791,15 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
         CGRect r; if (![w[(__bridge NSString *)kCGWindowOwnerName] isEqual:@"WindowManager"] || !CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)w[(__bridge NSString *)kCGWindowBounds], &r)) continue;
         NSRect f = NSMakeRect(r.origin.x, top - r.origin.y - r.size.height, r.size.width, r.size.height); if ([self cardOn:f]) [boxes addObject:[NSValue valueWithRect:NSInsetRect(f, -10, -10)]];
     }
+    NSMutableArray *own = [NSMutableArray array];
+    for (NSDictionary *w in list) {
+        CGRect r; if ([w[(__bridge NSString *)kCGWindowLayer] intValue] || [w[(__bridge NSString *)kCGWindowOwnerPID] intValue] != pid || [w[(__bridge NSString *)kCGWindowAlpha] doubleValue] < 0.05 || ours[w[(__bridge NSString *)kCGWindowNumber]]) continue;
+        if (!CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)w[(__bridge NSString *)kCGWindowBounds], &r) || r.size.width < 80 || r.size.height < 60) continue;
+        NSRect f = NSMakeRect(r.origin.x, top - r.origin.y - r.size.height, r.size.width, r.size.height);
+        BOOL preview = NO; for (NSValue *o in boxes) if (NSContainsRect(o.rectValue, f)) { preview = YES; break; }   // after a click on the desktop every window of the front app can be a small preview at the side. None of them is the active window
+        if (!preview) [own addObject:@[w[(__bridge NSString *)kCGWindowNumber], [NSValue valueWithRect:f]]];
+    }
+    NSInteger active = [self mainOf:own pid:pid];
     for (NSDictionary *w in list) {   // front to back
         int layer = [w[(__bridge NSString *)kCGWindowLayer] intValue], owner = [w[(__bridge NSString *)kCGWindowOwnerPID] intValue];
         CGRect r; if (layer < 0 || layer > 23 || layer == 20 || !CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)w[(__bridge NSString *)kCGWindowBounds], &r)) continue;
@@ -786,9 +817,8 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
             continue;
         }
         NSNumber *mine = ours[no]; if (mine) { [seen addObject:mine]; if (!front) [above addObject:mine]; continue; }
-        BOOL preview = NO;   // after a click on the desktop every window of the front app can be a small preview at the side. None of them is the active window
-        if (!front && owner == pid) for (NSValue *o in boxes) if (NSContainsRect(o.rectValue, f)) { preview = YES; break; }
-        if (!front && !preview && owner == pid && r.size.width >= 80 && r.size.height >= 60) { front = [no integerValue]; fr = f; [plain addObject:[NSValue valueWithRect:f]]; continue; }
+        if (!front && owner == pid && [popWins containsObject:no]) { [panels addObject:[NSValue valueWithRect:f]]; [plain addObject:[NSValue valueWithRect:f]]; continue; }   // lit along with the active window
+        if (active && [no integerValue] == active) { front = [no integerValue]; fr = f; [plain addObject:[NSValue valueWithRect:f]]; continue; }
         if (!card && [w[(__bridge NSString *)kCGWindowOwnerName] isEqual:@"WindowManager"]) continue;   // invisible helpers of Stage Manager do not count
         if (!clear) [plain addObject:[NSValue valueWithRect:f]];
         if (!clear) for (NSNumber *k in underWins) if (![seen containsObject:k]) { NSRect c = NSIntersectionRect(f, [underWins[k] frame]); if (c.size.width > 20 && c.size.height > 20) [front ? late : early addObject:k]; }
