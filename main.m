@@ -687,6 +687,11 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
     NSMutableSet *seen = [NSMutableSet set], *above = [NSMutableSet set], *early = [NSMutableSet set], *late = [NSMutableSet set];   // displays: layer found, found above the active window, other windows over the layer listed before and after the active one
     NSMutableArray *floats = [NSMutableArray array], *panels = [NSMutableArray array];
     NSMutableDictionary *cards = [NSMutableDictionary dictionary];   // display id -> places of the Stage Manager apps
+    NSMutableArray *boxes = [NSMutableArray array];   // where Stage Manager shows previews
+    for (NSDictionary *w in list) {
+        CGRect r; if (![w[(__bridge NSString *)kCGWindowOwnerName] isEqual:@"WindowManager"] || !CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)w[(__bridge NSString *)kCGWindowBounds], &r)) continue;
+        NSRect f = NSMakeRect(r.origin.x, top - r.origin.y - r.size.height, r.size.width, r.size.height); if ([self cardOn:f]) [boxes addObject:[NSValue valueWithRect:NSInsetRect(f, -10, -10)]];
+    }
     for (NSDictionary *w in list) {   // front to back
         int layer = [w[(__bridge NSString *)kCGWindowLayer] intValue], owner = [w[(__bridge NSString *)kCGWindowOwnerPID] intValue];
         CGRect r; if (layer < 0 || layer > 23 || layer == 20 || !CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)w[(__bridge NSString *)kCGWindowBounds], &r)) continue;
@@ -704,7 +709,9 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
             continue;
         }
         NSNumber *mine = ours[no]; if (mine) { [seen addObject:mine]; if (!front) [above addObject:mine]; continue; }
-        if (!front && owner == pid && r.size.width >= 80 && r.size.height >= 60) { front = [no integerValue]; fr = f; continue; }
+        BOOL preview = NO;   // after a click on the desktop every window of the front app can be a small preview at the side. None of them is the active window
+        if (!front && owner == pid) for (NSValue *o in boxes) if (NSContainsRect(o.rectValue, f)) { preview = YES; break; }
+        if (!front && !preview && owner == pid && r.size.width >= 80 && r.size.height >= 60) { front = [no integerValue]; fr = f; continue; }
         if (!card && [w[(__bridge NSString *)kCGWindowOwnerName] isEqual:@"WindowManager"]) continue;   // invisible helpers of Stage Manager do not count
         if (!clear) for (NSNumber *k in underWins) if (![seen containsObject:k]) { NSRect c = NSIntersectionRect(f, [underWins[k] frame]); if (c.size.width > 20 && c.size.height > 20) [front ? late : early addObject:k]; }
     }
@@ -751,10 +758,10 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
         }
         if (pCut && pJoin && ([litSide isEqual:k] || (now < sideFade && [fadeSide isEqual:k]))) {
             // Each app sits in a larger invisible box. The dark is lifted from in front of the box and put behind it, so only the app itself lights up.
-            CGMutablePathRef boxes = CGPathCreateMutable();
+            CGMutablePathRef behind = CGPathCreateMutable();
             for (NSValue *o in cards[k]) { NSRect r = NSIntersectionRect(NSIntegralRect(o.rectValue), v); if (NSIsEmptyRect(r)) continue;
-                CGPathAddRect(boxes, NULL, CGRectOffset(r, -f.origin.x, -f.origin.y)); CGPathRef one = CGPathCreateWithRect(CGRectOffset(r, -f.origin.x, -f.origin.y), NULL); apps = Combine(pJoin, apps, one, NO); CGPathRelease(one); }
-            NSWindow *back = backWins[k]; SetPath([back.contentView.layer.sublayers lastObject], boxes); CGPathRelease(boxes);
+                CGPathAddRect(behind, NULL, CGRectOffset(r, -f.origin.x, -f.origin.y)); CGPathRef one = CGPathCreateWithRect(CGRectOffset(r, -f.origin.x, -f.origin.y), NULL); apps = Combine(pJoin, apps, one, NO); CGPathRelease(one); }
+            NSWindow *back = backWins[k]; SetPath([back.contentView.layer.sublayers lastObject], behind); CGPathRelease(behind);
             if (!back.visible) [back orderFrontRegardless];   // its level keeps it below every window
             rest = Combine(pCut, rest, apps, NO); if (hole) dark = Combine(pCut, dark, apps, YES);
         } else if ([backWins[k] isVisible]) [backWins[k] orderOut:nil];

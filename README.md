@@ -219,6 +219,12 @@ Hush makes no network requests. Settings stay in `~/Library/Application Support/
 
 Newest first. To get the latest version, follow [Update](#update).
 
+### 1.7.2 (25 December 2026)
+
+| Issue | What changed |
+| --- | --- |
+| In **Window** focus with Stage Manager, clicking the desktop lit up a small Finder preview at the side | A preview no longer counts as the active window |
+
 ### 1.7.1 (25 December 2026)
 
 | Issue | What changed |
