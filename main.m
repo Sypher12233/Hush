@@ -327,10 +327,10 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
     NSTimer *placeTimer; HushDrag *panelDrag;
     NSTimer *ticker, *focusTimer, *sysTimer, *restTimer;
     NSMutableDictionary *baseTables;                    // display id -> the calibration that was there before Hush
-    NSMutableDictionary *filterWins, *focusWins, *underWins;   // display id -> window. underWins: the dark layer right behind the active window
+    NSMutableDictionary *filterWins, *focusWins, *underWins, *backWins;   // display id -> window. underWins: the dark layer right behind the active window. backWins: the one behind lit Stage Manager apps
     NSMutableArray *restWins, *restLabels;
     NSString *focusMode, *focusBuilt; double focusStrength, focusSize, aroundK; NSArray *aroundIds; NSNumber *revealed; id focusScroll, focusScrollOwn; double focusSum;
-    NSPoint lastMouse; int stackTries; NSInteger stackFront, stackFailed; NSNumber *litDock, *litSide, *wideDock, *fadeDock, *fadeSide; NSTimeInterval dockFade, sideFade;   // lit: the screen whose Dock or Stage Manager apps the pointer is on
+    NSPoint lastMouse; int stackTries; NSInteger stackFront, stackFailed; NSNumber *litDock, *litSide, *wideDock, *fadeDock, *fadeSide; NSTimeInterval dockFade, sideFade; int backTries;   // lit: the screen whose Dock or Stage Manager apps the pointer is on
     BOOL webReady, pinned, mini, grayByUs, darkByUs; int restLeft;
     double scrollSum; NSTimeInterval closedAt;
     NSURL *savePath, *runMark;
@@ -342,7 +342,7 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
 }
 
 - (void)applicationDidFinishLaunching:(NSNotification *)n {
-    baseTables = [NSMutableDictionary dictionary]; filterWins = [NSMutableDictionary dictionary]; focusWins = [NSMutableDictionary dictionary]; underWins = [NSMutableDictionary dictionary];
+    baseTables = [NSMutableDictionary dictionary]; filterWins = [NSMutableDictionary dictionary]; focusWins = [NSMutableDictionary dictionary]; underWins = [NSMutableDictionary dictionary]; backWins = [NSMutableDictionary dictionary];
     restWins = [NSMutableArray array]; restLabels = [NSMutableArray array]; focusMode = @"off"; aroundK = 1;
     screens = [NSMutableArray array]; pending = [NSMutableDictionary dictionary]; mutedAt = [NSMutableDictionary dictionary]; softDim = [NSMutableDictionary dictionary];
     ddc = dispatch_queue_create("hush.ddc", DISPATCH_QUEUE_SERIAL);
@@ -540,14 +540,14 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
     lastMouse = NSMakePoint(-1, -1);
     if (same) { [self paintFocus:NO]; [self moveFocus]; return; }   // only a slider moved
     [focusTimer invalidate]; focusTimer = nil; focusBuilt = focusMode; revealed = nil; [self watchFocusScroll:![focusMode isEqualToString:@"off"]];
-    NSArray *old = [[focusWins allValues] arrayByAddingObjectsFromArray:[underWins allValues]]; [focusWins removeAllObjects]; [underWins removeAllObjects];
+    NSArray *old = [[[focusWins allValues] arrayByAddingObjectsFromArray:[underWins allValues]] arrayByAddingObjectsFromArray:[backWins allValues]]; [focusWins removeAllObjects]; [underWins removeAllObjects]; [backWins removeAllObjects];
     stackTries = 0; stackFront = stackFailed = 0; litDock = litSide = wideDock = fadeDock = fadeSide = nil;
     if ([focusMode isEqualToString:@"off"]) { for (NSWindow *w in old) [w orderOut:nil]; return; }
     for (NSScreen *s in [NSScreen screens]) {
         NSWindow *w = Overlay(s, NSStatusWindowLevel);
         NSView *v = w.contentView; v.wantsLayer = YES;
         CALayer *l;
-        if ([focusMode isEqualToString:@"window"]) { l = [CAShapeLayer layer]; CALayer *dock = [CAShapeLayer layer]; dock.frame = CGRectMake(0, 0, s.frame.size.width, s.frame.size.height); [v.layer addSublayer:dock]; underWins[@(ScreenID(s))] = [self underOn:s]; }
+        if ([focusMode isEqualToString:@"window"]) { l = [CAShapeLayer layer]; CALayer *dock = [CAShapeLayer layer]; dock.frame = CGRectMake(0, 0, s.frame.size.width, s.frame.size.height); [v.layer addSublayer:dock]; underWins[@(ScreenID(s))] = [self underOn:s]; backWins[@(ScreenID(s))] = [self underOn:s]; }
         else {
             CAGradientLayer *g = [CAGradientLayer layer];
             if ([focusMode isEqualToString:@"spot"]) { g.type = kCAGradientLayerRadial; g.locations = @[@0, @0.7, @1]; }
@@ -586,7 +586,8 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
         id dark = (__bridge id)[[NSColor colorWithWhite:0 alpha:alpha] CGColor], none = (__bridge id)[[NSColor colorWithWhite:0 alpha:0] CGColor];
         if ([focusBuilt isEqualToString:@"window"]) { ((CAShapeLayer *)l).fillColor = (__bridge CGColorRef)dark; CAShapeLayer *u = (CAShapeLayer *)[((NSWindow *)underWins[k]).contentView.layer.sublayers lastObject]; u.fillColor = (__bridge CGColorRef)dark;
             CAShapeLayer *dock = (CAShapeLayer *)[w.contentView.layer.sublayers firstObject]; dock.fillColor = (__bridge CGColorRef)dark; dock.opacity = [litDock isEqual:k] ? 0 : 1;
-            CAShapeLayer *side = (CAShapeLayer *)[((NSWindow *)underWins[k]).contentView.layer.sublayers firstObject]; side.fillColor = (__bridge CGColorRef)dark; side.opacity = [litSide isEqual:k] ? 0 : 1; }
+            CAShapeLayer *side = (CAShapeLayer *)[((NSWindow *)underWins[k]).contentView.layer.sublayers firstObject]; side.fillColor = (__bridge CGColorRef)dark; side.opacity = [litSide isEqual:k] ? 0 : 1;
+            CAShapeLayer *back = (CAShapeLayer *)[((NSWindow *)backWins[k]).contentView.layer.sublayers lastObject]; back.fillColor = (__bridge CGColorRef)dark; }
         else ((CAGradientLayer *)l).colors = [focusBuilt isEqualToString:@"spot"] ? @[none, none, dark] : @[dark, dark, none, none, dark, dark];
     }
     [CATransaction commit];
@@ -645,8 +646,8 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
     return NSIntersectsRect(d, strip) ? d : NSZeroRect;
 }
 // Pointing at the Dock or at the apps Stage Manager keeps at the side lights them up, so you can see what you are choosing.
-// cards: where those apps are right now. When a window has pushed them away there are none, and nothing lights up.
-- (void)lightAt:(NSPoint)m cards:(NSArray *)cards {
+// cards: where those apps are right now, for each display. When a window has pushed them away there are none, and nothing lights up.
+- (void)lightAt:(NSPoint)m cards:(NSDictionary *)cards {
     NSNumber *dock = nil, *side = nil, *wide = nil; BOOL held = [NSEvent pressedMouseButtons] != 0;   // dragging something past is not pointing at it
     for (NSScreen *s in [NSScreen screens]) {
         NSRect f = s.frame, v = s.visibleFrame; NSNumber *k = @(ScreenID(s));
@@ -658,7 +659,7 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
             if (NSIsEmptyRect(d)) wide = k;   // shape unknown: lighten the whole screen a little, as at the menu bar
             else if (NSMinY(v) - NSMinY(f) > 1 ? m.x >= NSMinX(near) && m.x <= NSMaxX(near) : m.y >= NSMinY(near) && m.y <= NSMaxY(near)) dock = k;
         } else {
-            NSRect all = NSZeroRect; for (NSValue *c in cards) if (NSIntersectsRect(c.rectValue, f)) all = NSUnionRect(all, c.rectValue);
+            NSRect all = NSZeroRect; for (NSValue *c in cards[k]) all = NSUnionRect(all, c.rectValue);
             if (!NSIsEmptyRect(all) && (!held || [litSide isEqual:k])) {
                 if (NSMidX(all) < NSMidX(f)) { all.size.width += all.origin.x - NSMinX(f); all.origin.x = NSMinX(f); } else all.size.width = NSMaxX(f) - all.origin.x;   // out to the edge of the screen
                 NSRect near = NSInsetRect(all, -8, -16); if (m.x >= NSMinX(near) && m.x <= NSMaxX(near) && m.y >= NSMinY(near) && m.y <= NSMaxY(near)) side = k;
@@ -670,7 +671,7 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
     if (d && c && w) return;
     NSTimeInterval end = [NSDate timeIntervalSinceReferenceDate] + 0.3;
     if (!d) { if (litDock) { fadeDock = litDock; dockFade = end; } litDock = dock; }
-    if (!c) { if (litSide) { fadeSide = litSide; sideFade = end; } litSide = side; }
+    if (!c) { if (litSide) { fadeSide = litSide; sideFade = end; } litSide = side; backTries = 0; }
     wideDock = wide; [self paintFocus:YES];
 }
 // Window mode. The dark layer sits directly behind the active window, so macOS moves the window over it with no lag.
@@ -682,16 +683,22 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
     NSArray *list = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
     double top = [[[NSScreen screens] firstObject] frame].size.height;   // CG counts from the top, AppKit from the bottom
     NSInteger front = 0; NSRect fr = NSZeroRect; NSUInteger seen = 0; BOOL placed = YES;
-    NSMutableArray *floats = [NSMutableArray array], *cards = [NSMutableArray array];
+    NSMutableArray *floats = [NSMutableArray array];
+    NSMutableDictionary *cards = [NSMutableDictionary dictionary], *lowest = [NSMutableDictionary dictionary];   // display id -> places of the Stage Manager apps, and the one furthest back
+    NSMutableSet *backs = [NSMutableSet set], *backOK = [NSMutableSet set]; for (NSNumber *k in backWins) [backs addObject:@([backWins[k] windowNumber])];
     for (NSDictionary *w in list) {   // front to back
         int layer = [w[(__bridge NSString *)kCGWindowLayer] intValue], owner = [w[(__bridge NSString *)kCGWindowOwnerPID] intValue];
         CGRect r; if (layer < 0 || layer > 10 || !CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)w[(__bridge NSString *)kCGWindowBounds], &r)) continue;
         NSRect f = NSMakeRect(r.origin.x, top - r.origin.y - r.size.height, r.size.width, r.size.height);
         BOOL clear = [w[(__bridge NSString *)kCGWindowAlpha] doubleValue] < 0.05;
-        BOOL card = !clear && [w[(__bridge NSString *)kCGWindowOwnerName] isEqual:@"WindowManager"] && [self isCard:f] && !(front && NSPointInRect(NSMakePoint(NSMidX(f), NSMidY(f)), fr));   // behind the window it is hidden
-        if (card) [cards addObject:[NSValue valueWithRect:f]];
-        if (layer > 0) { if (owner != pid && !clear && !card) [floats addObject:[NSValue valueWithRect:f]]; continue; }
         NSNumber *no = w[(__bridge NSString *)kCGWindowNumber];
+        if ([backs containsObject:no]) { [backOK addObject:no]; continue; }
+        NSNumber *card = !clear && [w[(__bridge NSString *)kCGWindowOwnerName] isEqual:@"WindowManager"] && !(front && NSPointInRect(NSMakePoint(NSMidX(f), NSMidY(f)), fr)) ? [self cardOn:f] : nil;   // behind the window it is hidden
+        if (card) {
+            if (!cards[card]) cards[card] = [NSMutableArray array];
+            [cards[card] addObject:[NSValue valueWithRect:f]]; lowest[card] = no; [backOK removeObject:@([backWins[card] windowNumber])];   // an app further back than the dark behind it: order again
+        }
+        if (layer > 0) { if (owner != pid && !clear && !card) [floats addObject:[NSValue valueWithRect:f]]; continue; }
         if ([ours containsObject:no]) { seen++; if (!front) placed = NO; continue; }   // the layer must not cover the active window
         if (!front && owner == pid && r.size.width >= 80 && r.size.height >= 60) { front = [no integerValue]; fr = f; continue; }
         if (!clear && front && seen < ours.count) placed = NO;                         // another window is still in front of the layer
@@ -731,9 +738,16 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
             dark = Combine(pCut, dark, shape, hole); CGPathRelease(patch); patch = Combine(pCut, shape, win, NO); CGPathRelease(win);
         }
         if (pCut && pJoin && ([litSide isEqual:k] || (now < sideFade && [fadeSide isEqual:k]))) {
-            for (NSValue *o in cards) if (NSIntersectsRect(o.rectValue, f)) { CGPathRef one = Rounded(CGRectOffset(o.rectValue, -f.origin.x, -f.origin.y), 12); apps = Combine(pJoin, apps, one, NO); CGPathRelease(one); }
+            // Each app sits in a larger invisible box. The dark is lifted from in front of the box and put behind it, so only the app itself lights up.
+            CGMutablePathRef boxes = CGPathCreateMutable();
+            for (NSValue *o in cards[k]) { NSRect r = NSIntersectionRect(NSIntegralRect(o.rectValue), v); if (NSIsEmptyRect(r)) continue;
+                CGPathAddRect(boxes, NULL, CGRectOffset(r, -f.origin.x, -f.origin.y)); CGPathRef one = CGPathCreateWithRect(CGRectOffset(r, -f.origin.x, -f.origin.y), NULL); apps = Combine(pJoin, apps, one, NO); CGPathRelease(one); }
+            NSWindow *back = backWins[k]; SetPath([back.contentView.layer.sublayers lastObject], boxes); CGPathRelease(boxes);
+            if ([backOK containsObject:@(back.windowNumber)]) backTries = 0;
+            else if (lowest[k] && backTries < 8) { backTries++; [back orderWindow:NSWindowBelow relativeTo:[lowest[k] integerValue]]; }
+            else if (!lowest[k]) [back orderOut:nil];
             rest = Combine(pCut, rest, apps, NO); if (hole) dark = Combine(pCut, dark, apps, YES);
-        }
+        } else if ([backWins[k] isVisible]) [backWins[k] orderOut:nil];
         NSArray *over = w.contentView.layer.sublayers, *under = ((NSWindow *)underWins[k]).contentView.layer.sublayers;
         SetPath(l, dark); SetPath([over firstObject], patch); SetPath([under lastObject], rest); SetPath([under firstObject], apps);
         CGPathRelease(dark); CGPathRelease(patch); CGPathRelease(rest); CGPathRelease(apps);
@@ -742,9 +756,13 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
     if (hole && seen) { [CATransaction flush]; for (NSNumber *k in underWins) [underWins[k] orderOut:nil]; }
     [self focusEvery:hole ? 1.0 / 60 : 0.06];
 }
-- (BOOL)isCard:(NSRect)r {   // small and near a side of its screen. While it moves to the middle it is not one
-    for (NSScreen *s in [NSScreen screens]) { NSRect f = s.frame; if (NSPointInRect(NSMakePoint(NSMidX(r), NSMidY(r)), f)) return MIN(r.size.width, r.size.height) >= 16 && r.size.width < f.size.width / 4 && r.size.height < f.size.height / 2 && (NSMidX(r) < NSMinX(f) + f.size.width * 0.2 || NSMidX(r) > NSMaxX(f) - f.size.width * 0.2); }
-    return NO;
+- (NSNumber *)cardOn:(NSRect)r {   // the display a Stage Manager app is on: small and near a side. While it moves to the middle it is not one
+    for (NSScreen *s in [NSScreen screens]) {
+        NSRect f = s.frame; double x = NSMidX(r); if (!NSPointInRect(NSMakePoint(x, NSMidY(r)), f)) continue;
+        BOOL small = MIN(r.size.width, r.size.height) >= 16 && r.size.width < f.size.width / 4 && r.size.height < f.size.height / 2;
+        return small && (x < NSMinX(f) + f.size.width * 0.2 || x > NSMaxX(f) - f.size.width * 0.2) ? @(ScreenID(s)) : nil;
+    }
+    return nil;
 }
 - (BOOL)underIsFirst:(NSArray *)list ours:(NSSet *)ours {   // no active window: the layer goes over every ordinary window
     NSUInteger n = 0;
