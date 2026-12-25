@@ -57,6 +57,7 @@ bash Install.command
 
 - You don't need to quit Hush first. It closes, updates and opens again by itself.
 - Your settings and logged hours are kept.
+- See [what changed](#updates) in each version.
 - If you put the `hush` folder somewhere else, use its place instead of `~/hush`.
 - If you allowed Hush to use the brightness keys, macOS may ask you to [allow it again](#turn-on-one-at-a-time).
 
@@ -213,6 +214,52 @@ Hush makes no network requests. Settings stay in `~/Library/Application Support/
 - Night Shift, True Tone, backlight, dark mode and greyscale use private macOS APIs, so Hush cannot go on the App Store and a macOS update may hide some controls.
 - When Hush handles the brightness or volume keys, it checks each key press only to see if it is a brightness or volume key. Nothing is stored or sent.
 - Hush is not a medical device.
+
+## Updates
+
+Newest first. To get the latest version, follow [Update](#update).
+
+### 1.6 (25 December 2026)
+
+| Issue | What changed |
+| --- | --- |
+| The focus was as dim as the rest of the scene | **Brightness in the focus** can be the same as the scene, normal or extra bright while the surroundings stay dim |
+| On a very dark screen it was hard to find Hush, and ⌃⌥⌘O left the focus darkness on | The screen lightens when the pointer is at the menu bar, ⌃⌥⌘O also turns off the focus, and ⌃⌥⌘ with scrolling changes the darkness |
+| In **Window** focus, the darkness lagged behind a window you dragged | The dark layer now sits right behind the window, so it keeps up |
+| It was unclear whether to install or update | Separate steps for each in this README, and the installer says which one it is doing |
+
+### 1.5 (23 December 2026)
+
+| Issue | What changed |
+| --- | --- |
+| Hush changed the screen as soon as it was first opened | A welcome page lets you choose first, and nothing changes until you do |
+| Every screen had to be matched or controlled by the keys | **Off** lets each screen keep its own level |
+| Quotes changed only every four hours | They change every hour by default |
+
+### 1.4 and 1.4.1 (23 December 2026)
+
+| Issue | What changed |
+| --- | --- |
+| Screens could end up at different brightness levels | **Match all** makes every screen follow your Mac's display, or **One at a time** controls the one you are using |
+| Hush's brightness display looked different from the macOS one | It now has the same shape and place |
+
+### 1.3 (23 December 2026)
+
+| Issue | What changed |
+| --- | --- |
+| Hush could not change the real brightness of external monitors | Brightness, contrast and volume controls for monitors that support them |
+| Hush could be hard to reach with a full menu bar, or stay closed after a crash | It can show in the Dock, and it reopens after a crash |
+
+### 1.1 to 1.1.3 (23 December 2026)
+
+| Issue | What changed |
+| --- | --- |
+| The quote card could cover desktop widgets, or not suit the screen's size | It sizes itself to each screen and moves off widgets. Hold ⌥ Option as you let go to leave it on one |
+| The card could move away from where you dropped it, even with no widget there | It stays where you drop it unless a widget is in the way, and it reacts as soon as you let go |
+
+### 1.0 (23 December 2026)
+
+The first version: scenes, warmth and dimming, focus modes, eye breaks and the quote card.
 
 ## Feedback
 
