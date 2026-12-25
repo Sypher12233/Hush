@@ -219,6 +219,12 @@ Hush makes no network requests. Settings stay in `~/Library/Application Support/
 
 Newest first. To get the latest version, follow [Update](#update).
 
+### 1.7.1 (25 December 2026)
+
+| Issue | What changed |
+| --- | --- |
+| With two screens in **Window** focus, Spotlight could be half dark on the external one | Each screen is handled by itself, and Spotlight stays fully lit |
+
 ### 1.7 (25 December 2026)
 
 | Issue | What changed |
