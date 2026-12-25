@@ -86,7 +86,7 @@ Focus darkens everything except the part you are using. Open the **Focus** tab, 
 - **Spotlight:** a soft circle that follows the pointer
 - **Window:** the window you are using. The Dock and the apps at the side in Stage Manager light up while you point at them. Click the desktop to light up your widgets, a little softer
 
-Notifications stay bright in all three.
+Notifications stay bright in all three. When you open Mission Control or App Exposé (all windows of one app), the dark goes away so you can see every window and choose.
 
 **2. Set the surroundings.** **Darkness around it** sets how dim they get. **Size** changes the strip or circle.
 
@@ -226,6 +226,7 @@ Newest first. To get the latest version, follow [Update](#update).
 | Issue | What changed |
 | --- | --- |
 | In **Spotlight** and **Ruler** focus, notifications were as dark as the rest of the screen | They stay bright in every focus mode, on every screen |
+| In Mission Control and App Exposé, only the active window was bright, so the others were hard to choose from | The dark goes away while you choose, then comes back around the window you picked |
 
 ### 1.8 (25 December 2026)
 
