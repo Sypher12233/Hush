@@ -86,6 +86,8 @@ Focus darkens everything except the part you are using. Open the **Focus** tab, 
 - **Spotlight:** a soft circle that follows the pointer
 - **Window:** the window you are using. The Dock and the apps at the side in Stage Manager light up while you point at them. Click the desktop to light up your widgets, a little softer
 
+Notifications stay bright in all three.
+
 **2. Set the surroundings.** **Darkness around it** sets how dim they get. **Size** changes the strip or circle.
 
 **3. Choose the brightness in the focus.**
@@ -218,6 +220,12 @@ Hush makes no network requests. Settings stay in `~/Library/Application Support/
 ## Updates
 
 Newest first. To get the latest version, follow [Update](#update).
+
+### 1.9 (25 December 2026)
+
+| Issue | What changed |
+| --- | --- |
+| In **Spotlight** and **Ruler** focus, notifications were as dark as the rest of the screen | They stay bright in every focus mode, on every screen |
 
 ### 1.8 (25 December 2026)
 
