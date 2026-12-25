@@ -46,6 +46,33 @@ Hush opens with a short welcome page. Your screen stays as it is until you pick 
 
 **Uninstall:** run `bash Uninstall.command`. This also deletes your settings and logged hours.
 
+## Focus: keep one part of the screen bright
+
+Focus darkens everything except the part you are using. Open the **Focus** tab, or press ⌃⌥⌘F to step through the modes.
+
+<img src="docs/focus.png" width="380" alt="The Focus tab: Spotlight is on, with Normal chosen under Brightness in the focus">
+
+**1. Pick what stays clear.**
+
+- **Ruler:** a strip that follows the pointer, for reading line by line
+- **Spotlight:** a soft circle that follows the pointer
+- **Window:** the window you are using
+
+**2. Set the surroundings.** **Darkness around it** sets how dim they get. **Size** changes the strip or circle.
+
+**3. Choose the brightness in the focus.**
+
+| Choice | What you see in the focus |
+| --- | --- |
+| **Same as scene** (the default) | The scene you picked, including its dimming |
+| **Normal** | No dimming or softened whites. Warmth, tint and contrast stay |
+| **Extra** | Like Normal, with dark and middle tones lifted too. Helps with dark pages and dim photos |
+
+For example, pick the **Relief** scene, then **Spotlight** and **Normal**. The circle is bright and the rest of the screen stays dim.
+
+- **Normal** looks the same as **Same as scene** when your scene has no dimming or softened whites, such as **Clear**.
+- **Extra** does not go above the brightness your screen is set to, so white looks the same as in **Normal**. It needs the **Precise** method, which is the default.
+
 ## Brightness on several screens
 
 Choose how it works under **Mac > Screen brightness**:
