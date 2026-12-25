@@ -2,6 +2,8 @@
 
 A macOS menu bar app for light-sensitive eyes, with a desktop card of quotes that change through the day.
 
+**Mac only at the moment.** There is no version for Windows, Linux, iPhone or iPad.
+
 ![Hush panel](docs/panel.png)
 
 ## Features
@@ -19,7 +21,7 @@ A macOS menu bar app for light-sensitive eyes, with a desktop card of quotes tha
 
 ## Install
 
-You need macOS 12 or later. Hush is made and used on macOS 27 with Apple silicon. Other versions and Intel Macs should work but are untested, so please [tell me](#feedback) how it goes.
+You need a Mac with macOS 12 or later. Hush is made and used on macOS 27 with Apple silicon. Other versions and Intel Macs should work but are untested, so please [tell me](#feedback) how it goes.
 
 | | Do this |
 | --- | --- |
