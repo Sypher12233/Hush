@@ -331,7 +331,7 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
     NSMutableArray *restWins, *restLabels;
     NSString *focusMode, *focusBuilt; double focusStrength, focusSize, aroundK; NSArray *aroundIds; NSNumber *revealed; id focusScroll, focusScrollOwn; double focusSum;
     NSPoint lastMouse; NSInteger stackFront; NSMutableDictionary *stackTries; NSMutableSet *holed;   // holed: displays where macOS does not keep the dark layer in place, so the top layer has a hole instead
-    NSNumber *litDock, *litSide, *wideDock, *fadeDock, *fadeSide; NSTimeInterval dockFade, sideFade; NSNumber *litDesk, *fadeDesk; NSTimeInterval deskFade, widgetsAt, askedAt, overviewAt; BOOL overview, wasOver, overDesk; NSInteger mainWin; pid_t mainPid; NSMutableSet *knownWins, *popWins; NSNumber *askDesk; BOOL deskBare; NSArray *widgets; int widgetLevel;   // lit: the screen whose Dock or Stage Manager apps the pointer is on
+    NSNumber *litDock, *litSide, *wideDock, *fadeDock, *fadeSide; NSTimeInterval dockFade, sideFade; NSNumber *litDesk, *fadeDesk; NSTimeInterval deskFade, widgetsAt, askedAt, overviewAt; BOOL overview, wasOver, overDesk; NSInteger mainWin; pid_t mainPid; NSMutableSet *knownWins, *popWins; NSMutableDictionary *parentOf; NSNumber *askDesk; BOOL deskBare; NSArray *widgets; int widgetLevel;   // lit: the screen whose Dock or Stage Manager apps the pointer is on
     BOOL webReady, pinned, mini, grayByUs, darkByUs; int restLeft;
     double scrollSum; NSTimeInterval closedAt;
     NSURL *savePath, *runMark;
@@ -755,27 +755,33 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
     }
     CGPathRelease(edges); CGPathRelease(middle);
 }
-// The active window of the front app, given its windows from front to back as [number, frame]. A list, menu or dialog that opens over the active window belongs to it:
-// it is new, smaller, and mostly on top of it. Without this the window would go dark as soon as, say, a browser shows suggestions.
+// The active window of the front app, given its windows from front to back as [number, frame]. A list, menu or dialog that opens over a window belongs to it, and both stay lit:
+// it is new, smaller, and mostly on top of the active window, or, when nobody saw it open, right in the middle of a larger one. This is remembered while other apps are in use.
 - (NSInteger)mainOf:(NSArray *)own pid:(pid_t)pid {
-    if (!own.count) { mainWin = 0; return 0; }
-    NSRect was = NSZeroRect; for (NSArray *o in own) if ([o[0] integerValue] == mainWin) was = [o[1] rectValue];
-    if (pid != mainPid || !mainWin || NSIsEmptyRect(was)) {   // another app, or the window is gone: start afresh
-        mainPid = pid; mainWin = [own[0][0] integerValue]; knownWins = [NSMutableSet set]; popWins = [NSMutableSet set]; for (NSArray *o in own) [knownWins addObject:o[0]];
-        return mainWin;
-    }
-    NSMutableSet *there = [NSMutableSet set]; for (NSArray *o in own) [there addObject:o[0]];
-    [knownWins intersectSet:there]; [popWins intersectSet:there];
-    NSInteger now = 0; double size = was.size.width * was.size.height;
+    popWins = [NSMutableSet set]; if (!own.count) { mainWin = 0; return 0; }
+    if (!knownWins || knownWins.count > 500) knownWins = [NSMutableSet set];
+    if (!parentOf || parentOf.count > 500) parentOf = [NSMutableDictionary dictionary];
+    NSMutableSet *there = [NSMutableSet set], *passed = [NSMutableSet set]; NSRect was = NSZeroRect;
+    for (NSArray *o in own) { [there addObject:o[0]]; if (pid == mainPid && [o[0] integerValue] == mainWin) was = [o[1] rectValue]; }
+    NSInteger now = 0; NSUInteger at = 0;
     for (NSArray *o in own) {
-        if (now) { [knownWins addObject:o[0]]; [popWins removeObject:o[0]]; continue; }   // behind the active window: a window of its own
-        if ([o[0] integerValue] == mainWin || [knownWins containsObject:o[0]]) { now = [o[0] integerValue]; [knownWins addObject:o[0]]; continue; }
-        if ([popWins containsObject:o[0]]) continue;
-        NSRect f = [o[1] rectValue], c = NSIntersectionRect(f, was); double area = f.size.width * f.size.height;
-        if (area < size * 0.8 && c.size.width * c.size.height > area * 0.5) [popWins addObject:o[0]]; else { now = [o[0] integerValue]; [knownWins addObject:o[0]]; }
+        NSNumber *no = o[0], *parent = parentOf[no]; NSRect f = [o[1] rectValue]; at++;
+        if (parent && [passed containsObject:parent]) { [parentOf removeObjectForKey:no]; parent = nil; [knownWins addObject:no]; }   // behind its parent: a window of its own after all
+        [passed addObject:no];
+        if (now) { if (!parent) [knownWins addObject:no]; continue; }
+        if (!parent && ![knownWins containsObject:no] && !(pid == mainPid && [no integerValue] == mainWin)) {
+            NSRect c = NSIntersectionRect(f, was); double area = f.size.width * f.size.height;
+            if (area < was.size.width * was.size.height * 0.8 && c.size.width * c.size.height > area * 0.5) parent = @(mainWin);
+            for (NSUInteger i = at; i < own.count && !parent; i++) {
+                NSRect g = [own[i][1] rectValue]; if (area < g.size.width * g.size.height * 0.8 && fabs(NSMidX(f) - NSMidX(g)) < 6 && NSContainsRect(NSInsetRect(g, -10, -10), f)) parent = own[i][0];
+            }
+            if (parent) parentOf[no] = parent;
+        }
+        if (parent && [there containsObject:parent]) { [popWins addObject:no]; continue; }
+        now = [no integerValue]; if (!parent) [knownWins addObject:no];
     }
-    if (now != mainWin) [popWins removeAllObjects];
-    return mainWin = now;
+    if (!now) now = [own[0][0] integerValue];
+    mainPid = pid; return mainWin = now;
 }
 - (void)followWindow {
     pid_t pid = [[[NSWorkspace sharedWorkspace] frontmostApplication] processIdentifier];
@@ -800,6 +806,18 @@ static CGEventRef KeyTap(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
         if (!preview) [own addObject:@[w[(__bridge NSString *)kCGWindowNumber], [NSValue valueWithRect:f]]];
     }
     NSInteger active = [self mainOf:own pid:pid];
+    // macOS draws save and open windows, among others, from a helper app, in a second window of the same size right behind. The dark goes behind that one too.
+    // When it is a window of some other app instead, it is hidden anyway.
+    NSRect same = NSZeroRect;
+    if (active) for (NSDictionary *w in list) {
+        NSNumber *no = w[(__bridge NSString *)kCGWindowNumber]; CGRect r;
+        if ([w[(__bridge NSString *)kCGWindowLayer] intValue] || ours[no] || !CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)w[(__bridge NSString *)kCGWindowBounds], &r)) continue;
+        NSRect f = NSMakeRect(r.origin.x, top - r.origin.y - r.size.height, r.size.width, r.size.height);
+        if (NSIsEmptyRect(same)) { if ([no integerValue] == active) same = f; continue; }
+        if ([w[(__bridge NSString *)kCGWindowAlpha] doubleValue] < 0.05) continue;
+        if (!NSContainsRect(NSInsetRect(same, -3, -3), f) || !NSContainsRect(NSInsetRect(f, -3, -3), same)) break;
+        active = [no integerValue];
+    }
     for (NSDictionary *w in list) {   // front to back
         int layer = [w[(__bridge NSString *)kCGWindowLayer] intValue], owner = [w[(__bridge NSString *)kCGWindowOwnerPID] intValue];
         CGRect r; if (layer < 0 || layer > 23 || layer == 20 || !CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)w[(__bridge NSString *)kCGWindowBounds], &r)) continue;

@@ -223,6 +223,12 @@ Hush makes no network requests. Settings stay in `~/Library/Application Support/
 
 Newest first. To get the latest version, follow [Update](#update).
 
+### 1.9.1 (26 December 2026)
+
+| Issue | What changed |
+| --- | --- |
+| In **Window** focus, a save or open window went dark after you switched to another app and back | It stays lit, together with the window it belongs to, in every app |
+
 ### 1.9 (25 December 2026)
 
 | Issue | What changed |
